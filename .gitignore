@@ -1,0 +1,8 @@
+/.cache/
+/target/
+._*
+.DS_Store
+*.wav
+!/crates/*/tests/data/*.wav
+/web/pkg/
+node_modules/

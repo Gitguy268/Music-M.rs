@@ -1,0 +1,23 @@
+[package]
+name = "music-m-core"
+description = "Magenta RealTime 3 model math in plain Rust (CPU reference), shared by the GPU and web builds."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+half.workspace = true
+bytemuck.workspace = true
+safetensors.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+npyz.workspace = true
