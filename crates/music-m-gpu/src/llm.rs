@@ -457,6 +457,11 @@ impl GpuLlm {
         out.iter().zip(&regular).map(|(a, b)| 0.5 * (a + b / n)).collect()
     }
 
+    /// The GPU in use, for example "Apple M4 (Metal)".
+    pub fn adapter(&self) -> String {
+        format!("{} ({})", self.gpu.adapter_name, self.gpu.backend)
+    }
+
     /// Clears the stream (caches, previous tokens, frame counter).
     pub fn reset(&mut self) {
         let q = &self.gpu.queue;

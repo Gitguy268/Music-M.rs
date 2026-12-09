@@ -2,6 +2,9 @@
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use generate::GenerateArgs;
+
+mod generate;
 use music_m_core::convert::{self, Recipe, ShardWriter};
 use music_m_core::store::Store;
 use std::collections::HashMap;
@@ -37,6 +40,30 @@ enum Cmd {
         #[arg(long, default_value_t = 1_900_000_000)]
         shard_bytes: usize,
     },
+    /// Make music: text and/or audio style, optionally accompanying an input track.
+    Generate(GenerateArgs),
+    /// Measure speed: the GPU transformer alone, with the CPU codec beside it, and end to end.
+    Bench {
+        /// Model folder (holds q4/, q8/, f16/, spectrostream/, musiccoca/).
+        #[arg(long, default_value = "model")]
+        model: PathBuf,
+        /// Weights subfolder.
+        #[arg(long, default_value = "q4")]
+        quant: String,
+        /// Frames per measurement (25 frames = 1 s).
+        #[arg(long, default_value_t = 100)]
+        frames: usize,
+    },
+    /// Check a WAV: loudness, clipping and MusicCoCa similarity to text prompts.
+    Score {
+        #[arg(long, default_value = "model")]
+        model: PathBuf,
+        /// The WAV to check.
+        audio: PathBuf,
+        /// Prompts to compare against (the first is the intended one).
+        #[arg(long)]
+        prompt: Vec<String>,
+    },
     /// Measure per-column input importance of every matrix on the f32 CPU model (for q4 rounding).
     Calibrate {
         /// Folder of the Google download.
@@ -57,6 +84,9 @@ enum Cmd {
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Convert { from, to, format, name, imatrix, shard_bytes } => convert_cmd(&from, &to, &format, name, imatrix, shard_bytes),
+        Cmd::Generate(a) => generate::run(a),
+        Cmd::Score { model, audio, prompt } => score(&model, &audio, &prompt),
+        Cmd::Bench { model, quant, frames } => generate::bench(&model, &quant, frames),
         Cmd::Calibrate { from, audio, out, frames } => calibrate(&from, &audio, &out, frames),
     }
 }
@@ -112,6 +142,13 @@ fn convert_cmd(from: &Path, to: &Path, format: &str, name: Option<String>, imatr
     convert::convert_codec(&dec, &enc, 12, true, &mut |t| w.push(t))?;
     w.finish()?;
     println!("spectrostream: codec.safetensors");
+    // MusicCoCa runs Google's files unchanged.
+    let mc = to.join("musiccoca");
+    std::fs::create_dir_all(&mc)?;
+    for f in ["spm.model", "text_encoder.tflite", "mapper.tflite", "pretrained_vector_quantizer.tflite", "audio_preprocessor.tflite", "music_encoder.tflite"] {
+        std::fs::copy(from.join("resources/musiccoca").join(f), mc.join(f))?;
+    }
+    println!("musiccoca: 6 files copied");
     Ok(())
 }
 
@@ -198,5 +235,24 @@ fn calibrate(from: &Path, audio: &Path, out: &Path, frames: usize) -> Result<()>
         .collect();
     safetensors::serialize_to_file(views.iter().map(|t| (t.name.clone(), t)), None, out)?;
     println!("{} matrices -> {}", views.len(), out.display());
+    Ok(())
+}
+
+fn score(model: &Path, audio: &Path, prompts: &[String]) -> Result<()> {
+    let (s, ch, rate) = read_wav(audio)?;
+    let rms = (s.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / s.len().max(1) as f64).sqrt();
+    let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    let clipped = s.iter().filter(|x| x.abs() >= 0.999).count();
+    println!("{}: {:.1} s, rms {:.1} dBFS, peak {:.3}, clipped samples {clipped}", audio.display(), s.len() as f64 / (ch * rate) as f64, 20.0 * rms.log10(), peak);
+    if prompts.is_empty() {
+        return Ok(());
+    }
+    let coca = music_m_core::musiccoca::MusicCoca::open(&model.join("musiccoca"))?;
+    let a = coca.embed_audio(&s, ch, rate)?;
+    for p in prompts {
+        let t = coca.embed_text(p, None)?;
+        let cos: f32 = a.iter().zip(&t).map(|(x, y)| x * y).sum();
+        println!("  MusicCoCa cosine to {p:?}: {cos:.3}");
+    }
     Ok(())
 }

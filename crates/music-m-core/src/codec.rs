@@ -6,7 +6,6 @@
 //! Activations are `[freq][channel]` per time frame.
 
 use crate::config::FRAME_SAMPLES;
-use crate::ops::Mat;
 use crate::store::Store;
 use anyhow::{Result, ensure};
 use std::borrow::Cow;
@@ -36,6 +35,49 @@ pub(crate) fn elu(frames: &[Frame]) -> Vec<Frame> {
         .collect()
 }
 
+/// `C[m][n] += A[m][k] · B[k][n]`, with row strides `rsa`, `n` for B and
+/// `rsc` (all columns contiguous).
+#[allow(clippy::too_many_arguments)]
+fn gemm_acc(m: usize, k: usize, n: usize, a: &[f32], rsa: usize, b: &[f32], c: &mut [f32], rsc: usize) {
+    if m == 0 {
+        return;
+    }
+    assert!(a.len() > (m - 1) * rsa + k - 1 && b.len() >= k * n && c.len() > (m - 1) * rsc + n - 1);
+    #[cfg(target_os = "macos")]
+    if !matches!(std::env::var("MUSIC_M_NO_ACCELERATE").as_deref(), Ok("1")) {
+        // SAFETY: as above; Accelerate reads row-major A (lda = rsa), B (ldb = n) and writes C (ldc = rsc).
+        unsafe { accelerate::cblas_sgemm(101, 111, 111, m as i32, n as i32, k as i32, 1.0, a.as_ptr(), rsa as i32, b.as_ptr(), n as i32, 1.0, c.as_mut_ptr(), rsc as i32) };
+        return;
+    }
+    // SAFETY: the bounds above cover every element the strides address.
+    unsafe {
+        matrixmultiply::sgemm(
+            m, k, n, 1.0, a.as_ptr(), rsa as isize, 1, b.as_ptr(), n as isize, 1, 1.0, c.as_mut_ptr(), rsc as isize, 1,
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod accelerate {
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        #[allow(clippy::too_many_arguments)]
+        pub fn cblas_sgemm(
+            order: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, alpha: f32, a: *const f32, lda: i32, b: *const f32, ldb: i32,
+            beta: f32, c: *mut f32, ldc: i32,
+        );
+    }
+}
+
+/// A frame filled with the bias in every frequency row.
+fn bias_frame(f: usize, b: &[f32]) -> Frame {
+    let mut v = Vec::with_capacity(f * b.len());
+    for _ in 0..f {
+        v.extend_from_slice(b);
+    }
+    Frame { f, c: b.len(), v }
+}
+
 /// A 2D convolution kernel `[kt][kf][in][out]` (JAX HWIO) with bias.
 pub(crate) struct Conv<'a> {
     w: Cow<'a, [f32]>,
@@ -60,10 +102,10 @@ impl<'a> Conv<'a> {
         })
     }
 
-    fn tap(&self, t: usize, f: usize) -> Mat<'_> {
+    fn tap(&self, t: usize, f: usize) -> &[f32] {
         let n = self.cin * self.cout;
         let at = (t * self.kf + f) * n;
-        Mat::InOut { w: &self.w[at..at + n], inp: self.cin, out: self.cout }
+        &self.w[at..at + n]
     }
 }
 
@@ -105,23 +147,29 @@ impl<'a> CausalConv<'a> {
             // The window is the last kt frames (oldest first).
             let base = self.history.len() - c.kt;
             let fout = x.f / self.sf;
-            let mut y = Frame::zeros(fout, c.cout);
-            for f in 0..fout {
-                let mut acc = c.b.to_vec();
-                for kt in 0..c.kt {
-                    let src = &self.history[base + kt];
-                    for kf in 0..c.kf {
-                        let g = (f * self.sf + kf) as isize - pad_l as isize;
-                        if g < 0 || g >= x.f as isize {
-                            continue;
-                        }
-                        let r = c.tap(kt, kf).apply(src.at(g as usize), None);
-                        for (a, v) in acc.iter_mut().zip(r) {
-                            *a += v;
-                        }
+            let mut y = bias_frame(fout, &c.b);
+            for kt in 0..c.kt {
+                let src = &self.history[base + kt];
+                for kf in 0..c.kf {
+                    // Output rows f read input row g = f*sf + kf - pad_l, kept inside [0, F).
+                    let off = kf as isize - pad_l as isize;
+                    let f_lo = if off < 0 { ((-off) as usize).div_ceil(self.sf) } else { 0 };
+                    let f_hi = fout.min(((x.f as isize - off + self.sf as isize - 1) / self.sf as isize).max(0) as usize);
+                    if f_lo >= f_hi {
+                        continue;
                     }
+                    let g0 = (f_lo * self.sf) as isize + off;
+                    gemm_acc(
+                        f_hi - f_lo,
+                        c.cin,
+                        c.cout,
+                        &src.v[g0 as usize * c.cin..],
+                        self.sf * c.cin,
+                        c.tap(kt, kf),
+                        &mut y.v[f_lo * c.cout..],
+                        c.cout,
+                    );
                 }
-                y.v[f * c.cout..(f + 1) * c.cout].copy_from_slice(&acc);
             }
             out.push(y);
             while self.history.len() > c.kt.saturating_sub(self.st) {
@@ -160,30 +208,34 @@ impl<'a> ConvTranspose<'a> {
             let n = self.history.len();
             for phase in 0..self.st {
                 // Output time index relative to the newest input: tau = t*st + phase.
-                let mut y = Frame::zeros(fout, c.cout);
-                for f in 0..fout {
-                    let mut acc = c.b.to_vec();
-                    // Inputs back in time: d = 0 is the newest.
-                    for d in 0..n {
-                        let kt = d * self.st + phase;
-                        if kt >= c.kt {
+                let mut y = bias_frame(fout, &c.b);
+                // Inputs back in time: d = 0 is the newest.
+                for d in 0..n {
+                    let kt = d * self.st + phase;
+                    if kt >= c.kt {
+                        continue;
+                    }
+                    let src = &self.history[n - 1 - d];
+                    // Frequency: input g feeds output f = g*sf + kf - 1.
+                    for kf in 0..c.kf {
+                        let g_lo = if kf == 0 { 1 } else { 0 }; // f >= 0
+                        let g_hi = fin.min((fout + 1 - kf).div_ceil(self.sf)); // f < fout
+                        if g_lo >= g_hi {
                             continue;
                         }
-                        let src = &self.history[n - 1 - d];
-                        // Frequency: output f takes input g with g*sf + kf = f + 1.
-                        for g in 0..fin {
-                            let kf = f as isize + 1 - (g * self.sf) as isize;
-                            if kf < 0 || kf >= c.kf as isize {
-                                continue;
-                            }
-                            let (tt, ff) = if self.flip { (c.kt - 1 - kt, c.kf - 1 - kf as usize) } else { (kt, kf as usize) };
-                            let r = c.tap(tt, ff).apply(src.at(g), None);
-                            for (a, v) in acc.iter_mut().zip(r) {
-                                *a += v;
-                            }
-                        }
+                        let (tt, ff) = if self.flip { (c.kt - 1 - kt, c.kf - 1 - kf) } else { (kt, kf) };
+                        let f0 = g_lo * self.sf + kf - 1;
+                        gemm_acc(
+                            g_hi - g_lo,
+                            c.cin,
+                            c.cout,
+                            &src.v[g_lo * c.cin..],
+                            c.cin,
+                            c.tap(tt, ff),
+                            &mut y.v[f0 * c.cout..],
+                            self.sf * c.cout,
+                        );
                     }
-                    y.v[f * c.cout..(f + 1) * c.cout].copy_from_slice(&acc);
                 }
                 out.push(y);
             }
@@ -196,11 +248,8 @@ pub(crate) fn pointwise(conv: &Conv, frames: &[Frame]) -> Vec<Frame> {
     frames
         .iter()
         .map(|x| {
-            let mut y = Frame::zeros(x.f, conv.cout);
-            for f in 0..x.f {
-                let r = conv.tap(0, 0).apply(x.at(f), Some(&conv.b));
-                y.v[f * conv.cout..(f + 1) * conv.cout].copy_from_slice(&r);
-            }
+            let mut y = bias_frame(x.f, &conv.b);
+            gemm_acc(x.f, conv.cin, conv.cout, &x.v, conv.cin, conv.tap(0, 0), &mut y.v, conv.cout);
             y
         })
         .collect()
@@ -375,8 +424,7 @@ impl<'a> Decoder<'a> {
         let h = self.block0.step(&h);
         trace("dec4", &h);
         // Split channels into two groups of 512 (left, right).
-        let mut halves = Vec::new();
-        for (g, group) in self.groups.iter_mut().enumerate() {
+        let run = |g: usize, group: &mut Group<'a>| -> Vec<Frame> {
             let mut part: Vec<Frame> = h
                 .iter()
                 .map(|fr| {
@@ -390,9 +438,16 @@ impl<'a> Decoder<'a> {
             for b in group.blocks.iter_mut() {
                 part = b.step(&part);
             }
-            part = group.out_conv.step(&elu(&part));
-            halves.push(part);
-        }
+            group.out_conv.step(&elu(&part))
+        };
+        let [g0, g1] = &mut self.groups;
+        #[cfg(not(target_arch = "wasm32"))]
+        let halves = {
+            let (a, b) = rayon::join(|| run(0, g0), || run(1, g1));
+            [a, b]
+        };
+        #[cfg(target_arch = "wasm32")]
+        let halves = [run(0, g0), run(1, g1)];
         // Concatenate the two halves' channels: [480][4].
         let out: Vec<Frame> = (0..halves[0].len())
             .map(|t| {

@@ -38,14 +38,18 @@ fn max_abs(a: &[f32], b: &[f32]) -> (f32, f32) {
 #[test]
 fn decoder_matches_mlx() {
     let g = root().join(".cache/golden");
-    let w = root().join(".cache/google-mrt3/resources/spectrostream/decoder.safetensors");
+    // MUSIC_M_CODEC: a converted codec.safetensors (f16 kernels) instead of Google's f32 file.
+    let converted = std::env::var("MUSIC_M_CODEC").ok().map(PathBuf::from);
+    let w = converted.clone().unwrap_or(root().join(".cache/google-mrt3/resources/spectrostream/decoder.safetensors"));
     if !g.join("ss_dec_wave.npy").exists() || !w.exists() {
         eprintln!("skipped: golden data or weights missing");
         return;
     }
     let mut store = Store::new();
     store.add_file(&w, "").unwrap();
-    let mut dec = Decoder::load(&store, "params/").unwrap();
+    let prefix = if converted.is_some() { "" } else { "params/" };
+    let tol = if converted.is_some() { 3e-2 } else { 1e-3 };
+    let mut dec = Decoder::load(&store, prefix).unwrap();
     if std::env::var("MUSIC_M_NOFLIP").is_ok() {
         dec.set_flip(false);
     }
@@ -62,7 +66,7 @@ fn decoder_matches_mlx() {
                 let want = npy(g.join(key));
                 let (d, s) = max_abs(got, &want);
                 eprintln!("frame {f} {name:6} max|diff| {d:.3e} (max |x| {s:.2})");
-                assert!(d <= 1e-3 * s.max(1.0), "{name} differs at frame {f}");
+                assert!(d <= tol * s.max(1.0), "{name} differs at frame {f}");
             }
             // Re-run the frame through `step` from a clone would double state; use the spectrogram path.
             wave.extend(dec.finish_frame(&spec));
@@ -83,14 +87,24 @@ fn decoder_matches_mlx() {
 fn encoder_matches_mlx() {
     let g = root().join(".cache/golden");
     let dir = root().join(".cache/google-mrt3/resources/spectrostream");
+    let converted = std::env::var("MUSIC_M_CODEC").ok().map(PathBuf::from);
     if !g.join("ss_enc_embed.npy").exists() || !dir.join("encoder.safetensors").exists() {
         eprintln!("skipped: golden data or weights missing");
         return;
     }
     let mut store = Store::new();
-    store.add_file(&dir.join("encoder.safetensors"), "").unwrap();
-    store.add_file(&dir.join("decoder.safetensors"), "").unwrap(); // holds params/quantizer/embedding too
-    let mut enc = music_m_core::encoder::Encoder::load(&store, "params/", 12).unwrap();
+    let prefix = match &converted {
+        Some(c) => {
+            store.add_file(c, "").unwrap();
+            ""
+        }
+        None => {
+            store.add_file(&dir.join("encoder.safetensors"), "").unwrap();
+            store.add_file(&dir.join("decoder.safetensors"), "").unwrap(); // holds params/quantizer/embedding too
+            "params/"
+        }
+    };
+    let mut enc = music_m_core::encoder::Encoder::load(&store, prefix, 12).unwrap();
     let wav = npy(g.join("ss_input_wav.npy"));
     // STFT of frame 5 against MLX.
     let stft = npy(g.join("ss_enc_stft.npy"));
@@ -100,7 +114,7 @@ fn encoder_matches_mlx() {
     assert!(d <= 1e-3 * s.max(1.0));
     // Embeddings of the whole clip against MLX's layer() run.
     {
-        let mut e2 = music_m_core::encoder::Encoder::load(&store, "params/", 12).unwrap();
+        let mut e2 = music_m_core::encoder::Encoder::load(&store, prefix, 12).unwrap();
         let spec: Vec<_> = (0..stft.len() / 1920)
             .map(|i| Frame { f: 480, c: 4, v: stft[i * 1920..(i + 1) * 1920].to_vec() })
             .collect();
@@ -119,5 +133,9 @@ fn encoder_matches_mlx() {
     let got: Vec<i32> = codes.concat();
     let same = got.iter().zip(&want).filter(|(a, b)| a == b).count();
     eprintln!("codes match {same}/{}", want.len());
-    assert_eq!(same, want.len());
+    if converted.is_some() {
+        assert!(same * 100 >= want.len() * 95, "f16 encoder codes below 95%");
+    } else {
+        assert_eq!(same, want.len());
+    }
 }
