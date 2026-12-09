@@ -88,7 +88,7 @@ tools/build_web.sh
 python3 tools/serve_dev.py --model model
 ```
 
-The engine is a wasm-bindgen package; [web/worker.js](web/worker.js) shows how to drive it. [webia](https://github.com/Gitguy268/webia) uses it for its Music mode.
+The engine is a wasm-bindgen package; [web/worker.js](web/worker.js) shows how to drive it. [webia](https://github.com/Gitguy268/webia) uses it for its Music mode: in the tab ([PR #4](https://github.com/Gitguy268/webia/pull/4)), and live from a USB stick through `webia-serve`, which downloads the release binary and passes the WebSocket through ([PR #5](https://github.com/Gitguy268/webia/pull/5)).
 
 ## Results
 
@@ -132,6 +132,8 @@ A 36 second live session through `music-m serve` with a 200 ms playback buffer h
 | generate, serve, bench, convert, calibrate, score | run on macOS 27, Apple M4, Metal |
 | web page | Playwright Chromium with WebGPU on the M4: load, text prompt, generate, save |
 | live mode | `tools/live_client.mjs` streaming a 36 s track in real time |
+| in webia, in the tab | Playwright Chromium, model folder through `webia-serve`: 10 s from a prompt in 23 s, MusicCoCa 0.386 to the prompt; a bass part along with a track |
+| in webia, live | the v0.1.0 macOS release binary downloaded by `webia-serve`, Chromium's fake microphone: 30 s with no gaps at 35 ms per 40 ms |
 
 ### Not tested
 

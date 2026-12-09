@@ -109,3 +109,11 @@ Browser (`web/`, Playwright Chromium with WebGPU, q4): GPU worker 35 ms/frame,
 two codec workers (left and right channel, wasm SIMD) 62 ms/frame each, so
 about 62 ms/frame steady (RTF 1.55). An 8 s piece took 17.4 s including the
 text prompt. Output scored 0.395 to its prompt, 0.048 to "ambient piano".
+
+## 2026-12-09, late evening: published and in webia
+
+- Hugging Face upload finished: Lucasgitguy-co/Music-M.rs commit 42534e0, 35 files (9.6 GB), public; files answer with CORS for other sites.
+- GitHub release v0.1.0: macOS arm64, Linux x86_64, Windows x86_64 zips, music-m-web.zip, SHA256SUMS.
+- Pages: deploy-pages v5 could not find the artifact from upload-pages-artifact v5 three runs in a row; moved to v4 + v3 (as in bumva) and Dependabot ignores the newer majors. https://gitguy268.github.io/Music-M.rs/ answers 200.
+- webia PR #4 (in the tab, from main): q4 and q8 in the ready list, pinned to 42534e0. Playwright Chromium: 10 s from "funky bass and drums" in 23 s with loading, MusicCoCa 0.386 to the prompt (as native q8), and a bass part along with a 10 s track.
+- webia PR #5 (live, stacked on #2): webia-serve downloads the release, checks its SHA-256 and starts `music-m serve`; mic over a WebSocket through /engine/v1/music/live. 30 s with Chromium's fake microphone: 30.2 s of music, 35 ms per 40 ms, no gaps. WebSocket upgrades through webia-serve now need the Webia page's Origin.

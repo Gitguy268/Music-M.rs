@@ -8,3 +8,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # deploy-pages v5 could not find upload-pages-artifact v5's artifact (2026-12-09); keep v4 + v3.
+      - dependency-name: actions/deploy-pages
+        versions: [">=5"]
+      - dependency-name: actions/upload-pages-artifact
+        versions: [">=4"]
