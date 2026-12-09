@@ -14,6 +14,8 @@ bytemuck.workspace = true
 safetensors.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+libm = "0.2"
+rustfft = "6"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 memmap2.workspace = true
