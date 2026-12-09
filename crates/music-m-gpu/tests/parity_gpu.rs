@@ -14,19 +14,36 @@ fn root() -> PathBuf {
 
 fn npy_i64(p: PathBuf) -> Vec<i64> {
     let open = || npyz::NpyFile::new(std::fs::File::open(&p).unwrap()).unwrap();
-    open().into_vec::<i64>().or_else(|_| open().into_vec::<i32>().map(|v| v.into_iter().map(i64::from).collect())).unwrap()
+    open()
+        .into_vec::<i64>()
+        .or_else(|_| {
+            open()
+                .into_vec::<i32>()
+                .map(|v| v.into_iter().map(i64::from).collect())
+        })
+        .unwrap()
 }
 
 fn npy_f32(p: PathBuf) -> Vec<f32> {
-    npyz::NpyFile::new(std::fs::File::open(p).unwrap()).unwrap().into_vec::<f32>().unwrap()
+    npyz::NpyFile::new(std::fs::File::open(p).unwrap())
+        .unwrap()
+        .into_vec::<f32>()
+        .unwrap()
 }
 
 pub fn load(dir: &std::path::Path) -> GpuLlm {
     let gpu = Arc::new(pollster::block_on(Gpu::new()).unwrap());
     let mut ld = Loader::new(gpu);
-    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
     files.sort();
-    for f in files.iter().filter(|f| f.extension().is_some_and(|x| x == "safetensors") && !f.file_name().unwrap().to_string_lossy().starts_with("._")) {
+    for f in files.iter().filter(|f| {
+        f.extension().is_some_and(|x| x == "safetensors")
+            && !f.file_name().unwrap().to_string_lossy().starts_with("._")
+    }) {
         let mut s = Store::new();
         s.add_file(f, "").unwrap();
         ld.add(&s).unwrap();
@@ -36,7 +53,9 @@ pub fn load(dir: &std::path::Path) -> GpuLlm {
 
 #[test]
 fn gpu_matches_mlx() {
-    let w = std::env::var("MUSIC_M_WEIGHTS").map(PathBuf::from).unwrap_or(root().join(".cache/out/q4"));
+    let w = std::env::var("MUSIC_M_WEIGHTS")
+        .map(PathBuf::from)
+        .unwrap_or(root().join(".cache/out/q4"));
     let g = root().join(".cache/golden");
     if !w.join("config.json").exists() || !g.join("llm_logits.npy").exists() {
         eprintln!("skipped: weights or golden data missing");
@@ -48,7 +67,10 @@ fn gpu_matches_mlx() {
     let frames = npy_i64(g.join("llm_frames.npy"));
     let tokens = npy_i64(g.join("llm_tokens.npy"));
     let logits = npy_f32(g.join("llm_logits.npy"));
-    let n: usize = std::env::var("MUSIC_M_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(tokens.len() / OUT_RVQ);
+    let n: usize = std::env::var("MUSIC_M_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(tokens.len() / OUT_RVQ);
 
     // Teacher-forced: reference tokens in, compare logits and would-be samples.
     let mut sampler = Sampler::new(42, 30, 1.0);
@@ -97,7 +119,8 @@ fn gpu_matches_mlx() {
             cond[i] = frames[f * COND_CHANNELS + i] as i32;
         }
         let noise: Vec<f32> = (0..OUT_RVQ).flat_map(|r| sampler.next_noise(r)).collect();
-        let (tok, _) = pollster::block_on(llm.step(&cond, &noise, &[-1; OUT_RVQ], 30, 1.0, false)).unwrap();
+        let (tok, _) =
+            pollster::block_on(llm.step(&cond, &noise, &[-1; OUT_RVQ], 30, 1.0, false)).unwrap();
         if same_prefix.is_none() && (0..OUT_RVQ).any(|r| tok[r] as i64 != tokens[f * OUT_RVQ + r]) {
             same_prefix = Some(f);
         }
@@ -111,6 +134,9 @@ fn gpu_matches_mlx() {
         same_prefix.unwrap_or(n)
     );
     if llm.fmt.name() == "f16" {
-        assert!(agree * 100 >= total * 95, "f16 gate: teacher-forced token agreement below 95%");
+        assert!(
+            agree * 100 >= total * 95,
+            "f16 gate: teacher-forced token agreement below 95%"
+        );
     }
 }

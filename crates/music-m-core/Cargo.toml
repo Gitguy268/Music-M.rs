@@ -25,3 +25,6 @@ matrixmultiply = { version = "0.3", features = ["threading"] }
 
 [dev-dependencies]
 npyz.workspace = true
+
+[lints]
+workspace = true

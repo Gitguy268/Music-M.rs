@@ -64,36 +64,85 @@ fn main() {
 
 async fn run() {
     let inst = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = inst.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() }).await.unwrap();
+    let adapter = inst
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     println!("adapter: {:?}", adapter.get_info().name);
     let mut limits = wgpu::Limits::default();
     limits.max_storage_buffer_binding_size = adapter.limits().max_storage_buffer_binding_size;
     limits.max_buffer_size = adapter.limits().max_buffer_size;
     let (dev, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() })
+        .request_device(&wgpu::DeviceDescriptor {
+            required_limits: limits,
+            ..Default::default()
+        })
         .await
         .unwrap();
     for (rows, cols) in [(8192u32, 3072u32), (3072, 8192), (1024, 1024)] {
         for fmt in [0u32, 1, 2] {
             let words_per_block = [4u32, 8, 16][fmt as usize];
             let nblk = (rows * cols / 32) as usize;
-            let wdata: Vec<u32> = (0..nblk * words_per_block as usize).map(|i| (i as u32).wrapping_mul(2654435761)).collect();
+            let wdata: Vec<u32> = (0..nblk * words_per_block as usize)
+                .map(|i| (i as u32).wrapping_mul(2654435761))
+                .collect();
             let sdata: Vec<u32> = vec![0x3c00_3c00; nblk.div_ceil(2)];
             let x: Vec<f32> = (0..cols).map(|i| (i % 7) as f32 * 0.1).collect();
-            let wb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&wdata), usage: wgpu::BufferUsages::STORAGE });
-            let sb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&sdata), usage: wgpu::BufferUsages::STORAGE });
-            let xb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&x), usage: wgpu::BufferUsages::STORAGE });
-            let yb = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size: rows as u64 * 4, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
-            let pb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&[rows, cols, fmt, 0]), usage: wgpu::BufferUsages::UNIFORM });
+            let wb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&wdata),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            let sb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&sdata),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            let xb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&x),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            let yb = dev.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: rows as u64 * 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            let pb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&[rows, cols, fmt, 0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
             let bytes = (wdata.len() * 4 + if fmt < 2 { sdata.len() * 4 } else { 0 }) as f64;
             for tpr in [4u32, 8, 16, 32] {
                 let src = SHADER.replace("TPR_", &format!("{tpr}u"));
-                let m = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
-                let pipe = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &m, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
+                let m = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: None,
+                    source: wgpu::ShaderSource::Wgsl(src.into()),
+                });
+                let pipe = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: None,
+                    layout: None,
+                    module: &m,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
                 let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
                     layout: &pipe.get_bind_group_layout(0),
-                    entries: &[&wb, &sb, &xb, &yb, &pb].iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
+                    entries: &[&wb, &sb, &xb, &yb, &pb]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, b)| wgpu::BindGroupEntry {
+                            binding: i as u32,
+                            resource: b.as_entire_binding(),
+                        })
+                        .collect::<Vec<_>>(),
                 });
                 let iters = 200;
                 let groups = rows.div_ceil(256 / tpr);
@@ -110,10 +159,19 @@ async fn run() {
                     }
                     let t = Instant::now();
                     queue.submit([enc.finish()]);
-                    dev.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
+                    dev.poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    })
+                    .unwrap();
                     best = best.min(t.elapsed().as_secs_f64());
                 }
-                println!("{rows}x{cols} {} tpr {tpr:2}: {:7.1} us/matvec  {:6.1} GB/s", ["q4 ", "q8 ", "f16"][fmt as usize], best / iters as f64 * 1e6, bytes * iters as f64 / best / 1e9);
+                println!(
+                    "{rows}x{cols} {} tpr {tpr:2}: {:7.1} us/matvec  {:6.1} GB/s",
+                    ["q4 ", "q8 ", "f16"][fmt as usize],
+                    best / iters as f64 * 1e6,
+                    bytes * iters as f64 / best / 1e9
+                );
             }
         }
     }

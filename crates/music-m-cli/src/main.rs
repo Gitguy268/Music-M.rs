@@ -96,43 +96,92 @@ enum Cmd {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Convert { from, to, format, name, imatrix, shard_bytes } => convert_cmd(&from, &to, &format, name, imatrix, shard_bytes),
+        Cmd::Convert {
+            from,
+            to,
+            format,
+            name,
+            imatrix,
+            shard_bytes,
+        } => convert_cmd(&from, &to, &format, name, imatrix, shard_bytes),
         Cmd::Generate(a) => generate::run(a),
-        Cmd::Serve { model, quant, host, port } => serve::run(model, quant, host, port),
-        Cmd::Score { model, audio, prompt } => score(&model, &audio, &prompt),
-        Cmd::Bench { model, quant, frames } => generate::bench(&model, &quant, frames),
-        Cmd::Calibrate { from, audio, out, frames } => calibrate(&from, &audio, &out, frames),
+        Cmd::Serve {
+            model,
+            quant,
+            host,
+            port,
+        } => serve::run(model, quant, host, port),
+        Cmd::Score {
+            model,
+            audio,
+            prompt,
+        } => score(&model, &audio, &prompt),
+        Cmd::Bench {
+            model,
+            quant,
+            frames,
+        } => generate::bench(&model, &quant, frames),
+        Cmd::Calibrate {
+            from,
+            audio,
+            out,
+            frames,
+        } => calibrate(&from, &audio, &out, frames),
     }
 }
 
-fn convert_cmd(from: &Path, to: &Path, format: &str, name: Option<String>, imatrix: Option<PathBuf>, shard_bytes: usize) -> Result<()> {
+fn convert_cmd(
+    from: &Path,
+    to: &Path,
+    format: &str,
+    name: Option<String>,
+    imatrix: Option<PathBuf>,
+    shard_bytes: usize,
+) -> Result<()> {
     let imp = match &imatrix {
         Some(p) => Some(load_imatrix(p)?),
         None => None,
     };
     let formats: Vec<(String, Recipe)> = if format == "all" {
-        ["f16", "q8", "q4"].iter().map(|f| Ok((f.to_string(), Recipe::parse(f)?))).collect::<Result<_>>()?
+        ["f16", "q8", "q4"]
+            .iter()
+            .map(|f| Ok((f.to_string(), Recipe::parse(f)?)))
+            .collect::<Result<_>>()?
     } else {
-        vec![(name.unwrap_or_else(|| format.replace([',', '='], "_")), Recipe::parse(format)?)]
+        vec![(
+            name.unwrap_or_else(|| format.replace([',', '='], "_")),
+            Recipe::parse(format)?,
+        )]
     };
     let mut llm = Store::new();
-    llm.add_file(&from.join("checkpoints/mrt3_base.safetensors"), "").context("read Google's checkpoint")?;
+    llm.add_file(&from.join("checkpoints/mrt3_base.safetensors"), "")
+        .context("read Google's checkpoint")?;
     for (folder, fmt) in formats {
         let dir = to.join(&folder);
         std::fs::create_dir_all(&dir)?;
         // Old shards would be mixed in with the new ones.
         for e in std::fs::read_dir(&dir)?.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("model") && (n.ends_with(".safetensors") || n.ends_with(".index.json")) || n.starts_with("._model") {
+            if n.starts_with("model") && (n.ends_with(".safetensors") || n.ends_with(".index.json"))
+                || n.starts_with("._model")
+            {
                 std::fs::remove_file(e.path())?;
             }
         }
         let t = std::time::Instant::now();
-        let meta = HashMap::from([("format".to_string(), fmt.spec.clone()), ("source".to_string(), "google/magenta-realtime-3 mrt3_base".to_string())]);
+        let meta = HashMap::from([
+            ("format".to_string(), fmt.spec.clone()),
+            (
+                "source".to_string(),
+                "google/magenta-realtime-3 mrt3_base".to_string(),
+            ),
+        ]);
         let mut w = ShardWriter::new(&dir, "model", shard_bytes, meta);
         let mut fmt = fmt;
         fmt.importance = imp.clone();
-        convert::convert_llm(&llm, music_m_core::llm::CKPT_PREFIX, &fmt, &mut |t| w.push(t))?;
+        convert::convert_llm(&llm, music_m_core::llm::CKPT_PREFIX, &fmt, &mut |t| {
+            w.push(t)
+        })?;
         let files = w.finish()?;
         let cfg = serde_json::json!({
             "model_type": "music-m",
@@ -148,8 +197,17 @@ fn convert_cmd(from: &Path, to: &Path, format: &str, name: Option<String>, imatr
             "frame_samples": 1920,
         });
         std::fs::write(dir.join("config.json"), serde_json::to_string_pretty(&cfg)?)?;
-        let bytes: u64 = files.iter().map(|f| std::fs::metadata(dir.join(f)).map(|m| m.len()).unwrap_or(0)).sum();
-        println!("{folder} ({}): {} file(s), {:.2} GB in {:.1?}", fmt.spec, files.len(), bytes as f64 / 1e9, t.elapsed());
+        let bytes: u64 = files
+            .iter()
+            .map(|f| std::fs::metadata(dir.join(f)).map(|m| m.len()).unwrap_or(0))
+            .sum();
+        println!(
+            "{folder} ({}): {} file(s), {:.2} GB in {:.1?}",
+            fmt.spec,
+            files.len(),
+            bytes as f64 / 1e9,
+            t.elapsed()
+        );
     }
     // Codec: f16 kernels, f32 biases and RVQ table, 12 levels.
     let ss = from.join("resources/spectrostream");
@@ -159,7 +217,10 @@ fn convert_cmd(from: &Path, to: &Path, format: &str, name: Option<String>, imatr
     enc.add_file(&ss.join("encoder.safetensors"), "")?;
     let dir = to.join("spectrostream");
     std::fs::create_dir_all(&dir)?;
-    let meta = HashMap::from([("source".to_string(), "google/magenta-realtime-3 resources/spectrostream".to_string())]);
+    let meta = HashMap::from([(
+        "source".to_string(),
+        "google/magenta-realtime-3 resources/spectrostream".to_string(),
+    )]);
     let mut w = ShardWriter::new(&dir, "codec", usize::MAX, meta);
     convert::convert_codec(&dec, &enc, 12, true, &mut |t| w.push(t))?;
     w.finish()?;
@@ -167,7 +228,14 @@ fn convert_cmd(from: &Path, to: &Path, format: &str, name: Option<String>, imatr
     // MusicCoCa runs Google's files unchanged.
     let mc = to.join("musiccoca");
     std::fs::create_dir_all(&mc)?;
-    for f in ["spm.model", "text_encoder.tflite", "mapper.tflite", "pretrained_vector_quantizer.tflite", "audio_preprocessor.tflite", "music_encoder.tflite"] {
+    for f in [
+        "spm.model",
+        "text_encoder.tflite",
+        "mapper.tflite",
+        "pretrained_vector_quantizer.tflite",
+        "audio_preprocessor.tflite",
+        "music_encoder.tflite",
+    ] {
         std::fs::copy(from.join("resources/musiccoca").join(f), mc.join(f))?;
     }
     println!("musiccoca: 6 files copied");
@@ -182,7 +250,9 @@ pub fn read_wav(path: &Path) -> Result<(Vec<f32>, usize, usize)> {
         hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>()?,
         hound::SampleFormat::Int => {
             let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
-            r.samples::<i32>().map(|s| s.map(|v| v as f32 * scale)).collect::<Result<_, _>>()?
+            r.samples::<i32>()
+                .map(|s| s.map(|v| v as f32 * scale))
+                .collect::<Result<_, _>>()?
         }
     };
     Ok((samples, spec.channels as usize, spec.sample_rate as usize))
@@ -191,8 +261,13 @@ pub fn read_wav(path: &Path) -> Result<(Vec<f32>, usize, usize)> {
 /// Stereo 48 kHz interleaved samples from any WAV.
 pub fn wav_48k_stereo(path: &Path) -> Result<Vec<f32>> {
     let (s, ch, rate) = read_wav(path)?;
-    let chans: Vec<Vec<f32>> = (0..ch.min(2)).map(|c| s.iter().skip(c).step_by(ch).copied().collect()).collect();
-    let chans: Vec<Vec<f32>> = chans.iter().map(|c| music_m_core::resample::resample(c, rate, 48000)).collect();
+    let chans: Vec<Vec<f32>> = (0..ch.min(2))
+        .map(|c| s.iter().skip(c).step_by(ch).copied().collect())
+        .collect();
+    let chans: Vec<Vec<f32>> = chans
+        .iter()
+        .map(|c| music_m_core::resample::resample(c, rate, 48000))
+        .collect();
     let (l, r) = (&chans[0], chans.get(1).unwrap_or(&chans[0]));
     Ok(l.iter().zip(r).flat_map(|(a, b)| [*a, *b]).collect())
 }
@@ -214,8 +289,14 @@ fn calibrate(from: &Path, audio: &Path, out: &Path, frames: usize) -> Result<()>
     let llm = Llm::load(&store, music_m_core::llm::CKPT_PREFIX)?;
     let coca = MusicCoca::open(&from.join("resources/musiccoca"))?;
     let mut ss = Store::new();
-    ss.add_file(&from.join("resources/spectrostream/encoder.safetensors"), "")?;
-    ss.add_file(&from.join("resources/spectrostream/decoder.safetensors"), "")?;
+    ss.add_file(
+        &from.join("resources/spectrostream/encoder.safetensors"),
+        "",
+    )?;
+    ss.add_file(
+        &from.join("resources/spectrostream/decoder.safetensors"),
+        "",
+    )?;
     let mut enc = music_m_core::encoder::Encoder::load(&ss, "params/", 8)?;
     let wav = wav_48k_stereo(audio)?;
     let start = (wav.len() / 2 / 4).min(48000 * 5) * 2;
@@ -223,7 +304,11 @@ fn calibrate(from: &Path, audio: &Path, out: &Path, frames: usize) -> Result<()>
     codes.extend(enc.flush());
 
     let mut sums: HashMap<String, (Vec<f64>, usize)> = HashMap::new();
-    let settings = [("flute", Some("bass"), true), ("disco funk", Some("drums"), false), ("warm analog synth bass", None, false)];
+    let settings = [
+        ("flute", Some("bass"), true),
+        ("disco funk", Some("drums"), false),
+        ("warm analog synth bass", None, false),
+    ];
     for (si, (prompt, role, with_audio)) in settings.iter().enumerate() {
         let emb = coca.embed_text(prompt, Some(0))?;
         let toks = coca.tokenize(&emb)?;
@@ -235,11 +320,17 @@ fn calibrate(from: &Path, audio: &Path, out: &Path, frames: usize) -> Result<()>
         let mut sampler = Sampler::new(42 + si as u64, s.top_k, s.temperature);
         let t = std::time::Instant::now();
         for f in 0..frames {
-            let input: Vec<i32> = if *with_audio && f < codes.len() { codes[f][..8].to_vec() } else { Vec::new() };
+            let input: Vec<i32> = if *with_audio && f < codes.len() {
+                codes[f][..8].to_vec()
+            } else {
+                Vec::new()
+            };
             let cond = config::cond_frame(&style, &input, role, &s);
             llm.step(&cond, &mut st, &mut sampler, |name, v| {
-                let Some((stack, rest)) = name.split_once("_in:") else { return };
-                let key = if rest.contains('.') { format!("{stack}.{rest}") } else { format!("{stack}.{rest}") };
+                let Some((stack, rest)) = name.split_once("_in:") else {
+                    return;
+                };
+                let key = format!("{stack}.{rest}");
                 let e = sums.entry(key).or_insert_with(|| (vec![0.0; v.len()], 0));
                 for (a, x) in e.0.iter_mut().zip(v) {
                     *a += (*x as f64) * (*x as f64);
@@ -247,13 +338,23 @@ fn calibrate(from: &Path, audio: &Path, out: &Path, frames: usize) -> Result<()>
                 e.1 += 1;
             });
         }
-        println!("setting {si} ({prompt}): {frames} frames in {:.1?}", t.elapsed());
+        println!(
+            "setting {si} ({prompt}): {frames} frames in {:.1?}",
+            t.elapsed()
+        );
     }
-    let tensors: Vec<(String, Vec<f32>)> =
-        sums.into_iter().map(|(k, (s, n))| (k, s.iter().map(|v| (v / n as f64) as f32).collect())).collect();
+    let tensors: Vec<(String, Vec<f32>)> = sums
+        .into_iter()
+        .map(|(k, (s, n))| (k, s.iter().map(|v| (v / n as f64) as f32).collect()))
+        .collect();
     let views: Vec<convert::Out> = tensors
         .iter()
-        .map(|(k, v)| convert::Out { name: k.clone(), dtype: safetensors::Dtype::F32, shape: vec![v.len()], data: bytemuck::cast_slice(v).to_vec() })
+        .map(|(k, v)| convert::Out {
+            name: k.clone(),
+            dtype: safetensors::Dtype::F32,
+            shape: vec![v.len()],
+            data: bytemuck::cast_slice(v).to_vec(),
+        })
         .collect();
     safetensors::serialize_to_file(views.iter().map(|t| (t.name.clone(), t)), None, out)?;
     println!("{} matrices -> {}", views.len(), out.display());
@@ -265,7 +366,13 @@ fn score(model: &Path, audio: &Path, prompts: &[String]) -> Result<()> {
     let rms = (s.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / s.len().max(1) as f64).sqrt();
     let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
     let clipped = s.iter().filter(|x| x.abs() >= 0.999).count();
-    println!("{}: {:.1} s, rms {:.1} dBFS, peak {:.3}, clipped samples {clipped}", audio.display(), s.len() as f64 / (ch * rate) as f64, 20.0 * rms.log10(), peak);
+    println!(
+        "{}: {:.1} s, rms {:.1} dBFS, peak {:.3}, clipped samples {clipped}",
+        audio.display(),
+        s.len() as f64 / (ch * rate) as f64,
+        20.0 * rms.log10(),
+        peak
+    );
     if prompts.is_empty() {
         return Ok(());
     }

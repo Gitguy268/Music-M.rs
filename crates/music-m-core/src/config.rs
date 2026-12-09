@@ -33,8 +33,15 @@ pub const SILENT_CODES: [i32; 16] = [
     681, 886, 404, 457, 991, 119, 1023, 35, 48, 121, 200, 6, 610, 299, 1009, 348,
 ];
 
-pub const ROLE_NAMES: [&str; 7] =
-    ["bass", "drums", "other", "bass+drums", "bass+other", "drums+other", "bass+drums+other"];
+pub const ROLE_NAMES: [&str; 7] = [
+    "bass",
+    "drums",
+    "other",
+    "bass+drums",
+    "bass+other",
+    "drums+other",
+    "bass+drums+other",
+];
 
 /// Transformer sizes.
 #[derive(Clone, Copy, Debug)]
@@ -48,9 +55,30 @@ pub struct Dims {
     pub past: usize,
 }
 
-pub const ENCODER: Dims = Dims { layers: 10, model: 3072, hidden: 8192, heads: 24, head_dim: 128, past: 50 };
-pub const TEMPORAL: Dims = Dims { layers: 10, model: 3072, hidden: 8192, heads: 24, head_dim: 128, past: 50 };
-pub const DEPTH: Dims = Dims { layers: 6, model: 1024, hidden: 4096, heads: 8, head_dim: 128, past: 12 };
+pub const ENCODER: Dims = Dims {
+    layers: 10,
+    model: 3072,
+    hidden: 8192,
+    heads: 24,
+    head_dim: 128,
+    past: 50,
+};
+pub const TEMPORAL: Dims = Dims {
+    layers: 10,
+    model: 3072,
+    hidden: 8192,
+    heads: 24,
+    head_dim: 128,
+    past: 50,
+};
+pub const DEPTH: Dims = Dims {
+    layers: 6,
+    model: 1024,
+    hidden: 4096,
+    heads: 8,
+    head_dim: 128,
+    past: 12,
+};
 
 /// MusicCoCa token embedding.
 pub const STYLE_EMBED: usize = 768;
@@ -58,7 +86,9 @@ pub const STYLE_EMBED: usize = 768;
 pub const STYLE_ROWS_PER_LEVEL: usize = CODEBOOK_SIZE + NUM_RESERVED_TOKENS + 1;
 /// Rows per channel of the "regular" encoder embedding: 8 audio levels, role,
 /// then the musiccoca, audio and role CFG tokens.
-pub const REGULAR_ROWS: [usize; 12] = [1031, 1031, 1031, 1031, 1031, 1031, 1031, 1031, 14, 32, 27, 32];
+pub const REGULAR_ROWS: [usize; 12] = [
+    1031, 1031, 1031, 1031, 1031, 1031, 1031, 1031, 14, 32, 27, 32,
+];
 
 /// Temporal self-attention distance-aware weighting (inference form).
 pub const DAD_RATE: f32 = 0.999;
@@ -76,9 +106,21 @@ pub struct CfgToken {
     pub max_bin: i32,
 }
 
-pub const CFG_STYLE: CfgToken = CfgToken { min: -1.0, step: 0.2, max_bin: 25 };
-pub const CFG_AUDIO: CfgToken = CfgToken { min: 0.0, step: 0.1, max_bin: 20 };
-pub const CFG_ROLE: CfgToken = CfgToken { min: -1.0, step: 0.2, max_bin: 25 };
+pub const CFG_STYLE: CfgToken = CfgToken {
+    min: -1.0,
+    step: 0.2,
+    max_bin: 25,
+};
+pub const CFG_AUDIO: CfgToken = CfgToken {
+    min: 0.0,
+    step: 0.1,
+    max_bin: 20,
+};
+pub const CFG_ROLE: CfgToken = CfgToken {
+    min: -1.0,
+    step: 0.2,
+    max_bin: 25,
+};
 
 impl CfgToken {
     /// Bins a scale to its token, plus the reserved offset (6; CFG inputs have no mask row).
@@ -104,7 +146,14 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { temperature: 1.0, top_k: 30, cfg_style: 1.4, cfg_audio: 0.6, cfg_role: 3.6, style_levels: 6 }
+        Self {
+            temperature: 1.0,
+            top_k: 30,
+            cfg_style: 1.4,
+            cfg_audio: 0.6,
+            cfg_role: 3.6,
+            style_levels: 6,
+        }
     }
 }
 
@@ -112,7 +161,12 @@ impl Default for Settings {
 ///
 /// `style` and `audio` are raw codes (0..1024) or [`MASKED`]; `role` is an
 /// index into [`ROLE_NAMES`] or `None`.
-pub fn cond_frame(style: &[i32; STYLE_RVQ], audio: &[i32], role: Option<usize>, s: &Settings) -> [i32; COND_CHANNELS] {
+pub fn cond_frame(
+    style: &[i32; STYLE_RVQ],
+    audio: &[i32],
+    role: Option<usize>,
+    s: &Settings,
+) -> [i32; COND_CHANNELS] {
     let mut out = [0i32; COND_CHANNELS];
     for (i, t) in style.iter().enumerate() {
         let t = if i < s.style_levels { *t } else { MASKED };

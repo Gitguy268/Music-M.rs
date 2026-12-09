@@ -1,0 +1,22 @@
+name: Bug report
+description: Something doesn't work as described
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The command you ran (or what you did on the web page), and the weights (q4, q8, f16).
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Computer, GPU and browser
+      placeholder: MacBook Air M4, macOS 27, Chrome 156

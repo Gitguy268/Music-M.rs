@@ -37,7 +37,11 @@ impl<'a> DownBlock<'a> {
         Ok(Self {
             conv: CausalConv::strided(Conv::load(s, &format!("{d}/{name}/conv2d_3x3/conv"))?, 1, 1),
             down: CausalConv::strided(Conv::load(s, down.trim_end_matches("/kernel"))?, st, sf),
-            shortcut: if s.contains(&format!("{sc}/kernel")) { Some(Conv::load(s, &sc)?) } else { None },
+            shortcut: if s.contains(&format!("{sc}/kernel")) {
+                Some(Conv::load(s, &sc)?)
+            } else {
+                None
+            },
             st,
             sf,
             pool: Vec::new(),
@@ -114,20 +118,33 @@ impl<'a> Encoder<'a> {
         let d = format!("{prefix}encoder");
         let half = || -> Result<Half<'a>> {
             Ok(Half {
-                first: CausalConv::strided(Conv::load(s, &format!("{d}/base_conv_first/conv"))?, 1, 1),
+                first: CausalConv::strided(
+                    Conv::load(s, &format!("{d}/base_conv_first/conv"))?,
+                    1,
+                    1,
+                ),
                 blocks: (0..6)
-                    .map(|i| DownBlock::load(s, &d, &format!("encoder_{i}"), STRIDES[i].0, STRIDES[i].1))
+                    .map(|i| {
+                        DownBlock::load(s, &d, &format!("encoder_{i}"), STRIDES[i].0, STRIDES[i].1)
+                    })
                     .collect::<Result<_>>()?,
             })
         };
         let conv = |n: &str| Conv::load(s, &format!("{d}/{n}/conv"));
         let rvq = s.f32(&format!("{prefix}quantizer/embedding"))?;
-        let rvq_norms = rvq.chunks(256).map(|r| r.iter().map(|v| v * v).sum()).collect();
+        let rvq_norms = rvq
+            .chunks(256)
+            .map(|r| r.iter().map(|v| v * v).sum())
+            .collect();
         let window = (0..N_FFT)
             .map(|n| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * n as f64 / N_FFT as f64).cos())
             .collect();
-        let cos = (0..N_FFT).map(|k| (2.0 * std::f64::consts::PI * k as f64 / N_FFT as f64).cos()).collect();
-        let sin = (0..N_FFT).map(|k| (2.0 * std::f64::consts::PI * k as f64 / N_FFT as f64).sin()).collect();
+        let cos = (0..N_FFT)
+            .map(|k| (2.0 * std::f64::consts::PI * k as f64 / N_FFT as f64).cos())
+            .collect();
+        let sin = (0..N_FFT)
+            .map(|k| (2.0 * std::f64::consts::PI * k as f64 / N_FFT as f64).sin())
+            .collect();
         Ok(Self {
             halves: [half()?, half()?],
             block6: DownBlock::load(s, &d, "encoder_6", STRIDES[6].0, STRIDES[6].1)?,
@@ -153,7 +170,9 @@ impl<'a> Encoder<'a> {
     pub fn stft_frame(&self, samples: &[f32]) -> Frame {
         let mut v = vec![0.0f32; BINS * 4];
         for ch in 0..2 {
-            let x: Vec<f64> = (0..N_FFT).map(|n| samples[n * 2 + ch] as f64 * self.window[n]).collect();
+            let x: Vec<f64> = (0..N_FFT)
+                .map(|n| samples[n * 2 + ch] as f64 * self.window[n])
+                .collect();
             for k in 0..BINS {
                 let (mut re, mut im) = (0.0f64, 0.0f64);
                 for (n, &xn) in x.iter().enumerate() {
@@ -197,14 +216,28 @@ impl<'a> Encoder<'a> {
                     v.extend_from_slice(a.at(f));
                     v.extend_from_slice(b.at(f));
                 }
-                Frame { f: a.f, c: a.c + b.c, v }
+                Frame {
+                    f: a.f,
+                    c: a.c + b.c,
+                    v,
+                }
             })
             .collect();
         let h = self.block6.step(&joined);
-        let mut y = self.bottleneck.b.step(&elu(&self.bottleneck.a.step(&elu(&h))));
+        let mut y = self
+            .bottleneck
+            .b
+            .step(&elu(&self.bottleneck.a.step(&elu(&h))));
         add(&mut y, &h);
         // Flatten [5][256] to [1][1280], then the output residual.
-        let flat: Vec<Frame> = y.iter().map(|fr| Frame { f: 1, c: fr.f * fr.c, v: fr.v.clone() }).collect();
+        let flat: Vec<Frame> = y
+            .iter()
+            .map(|fr| Frame {
+                f: 1,
+                c: fr.f * fr.c,
+                v: fr.v.clone(),
+            })
+            .collect();
         let mut out = pointwise(&self.last, &flat);
         let sc = pointwise(&self.b2, &elu(&pointwise(&self.b1, &elu(&flat))));
         add(&mut out, &sc);
@@ -243,7 +276,10 @@ impl<'a> Encoder<'a> {
             spec.push(self.stft_frame(&self.buf[..N_FFT * 2]));
             self.buf.drain(..HOP * 2);
         }
-        self.embed_frames(&spec).iter().map(|e| self.quantize(e)).collect()
+        self.embed_frames(&spec)
+            .iter()
+            .map(|e| self.quantize(e))
+            .collect()
     }
 
     /// Zero-pads the end like the offline encoder and returns the last codes.

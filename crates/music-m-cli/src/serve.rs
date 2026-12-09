@@ -37,8 +37,13 @@ pub fn run(model: PathBuf, quant: String, host: String, port: u16) -> Result<()>
     );
     let mut eng = pollster::block_on(Engine::open(&model.join(&quant), 42))?;
     let id = format!("music-m-{quant}");
-    let listener = TcpListener::bind((host.as_str(), port)).with_context(|| format!("bind {host}:{port}"))?;
-    println!("music-m serve: {id} ({}) on {}, http://{host}:{port}/v1/music/live", eng.format, eng.llm_adapter());
+    let listener =
+        TcpListener::bind((host.as_str(), port)).with_context(|| format!("bind {host}:{port}"))?;
+    println!(
+        "music-m serve: {id} ({}) on {}, http://{host}:{port}/v1/music/live",
+        eng.format,
+        eng.llm_adapter()
+    );
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         if let Err(e) = handle(stream, &mut eng, &model, &id, port) {
@@ -72,11 +77,18 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 /// Only pages on this computer: the Host must be local (no DNS rebinding) and so must any Origin.
 fn local(head: &str) -> bool {
     let is_local = |h: &str| {
-        let h = h.trim_start_matches("http://").trim_start_matches("https://");
-        let name = if h.starts_with('[') { h.split(']').next().unwrap_or("").trim_start_matches('[') } else { h.split(':').next().unwrap_or("") };
+        let h = h
+            .trim_start_matches("http://")
+            .trim_start_matches("https://");
+        let name = if h.starts_with('[') {
+            h.split(']').next().unwrap_or("").trim_start_matches('[')
+        } else {
+            h.split(':').next().unwrap_or("")
+        };
         matches!(name, "127.0.0.1" | "localhost" | "::1")
     };
-    header(head, "host").is_some_and(is_local) && header(head, "origin").is_none_or(|o| o == "null" || is_local(o))
+    header(head, "host").is_some_and(is_local)
+        && header(head, "origin").is_none_or(|o| o == "null" || is_local(o))
 }
 
 fn reply(mut s: TcpStream, status: &str, body: &str) -> Result<()> {
@@ -90,12 +102,23 @@ fn reply(mut s: TcpStream, status: &str, body: &str) -> Result<()> {
 
 fn handle(stream: TcpStream, eng: &mut Engine, model: &Path, id: &str, _port: u16) -> Result<()> {
     let head = peek_head(&stream)?;
-    let path = head.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/").to_string();
+    let path = head
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .split('?')
+        .next()
+        .unwrap_or("/")
+        .to_string();
     if !local(&head) {
         let mut s = stream;
         let mut sink = [0u8; 8192];
         let _ = s.read(&mut sink);
-        return reply(s, "403 Forbidden", r#"{"error":"only pages on this computer may connect"}"#);
+        return reply(
+            s,
+            "403 Forbidden",
+            r#"{"error":"only pages on this computer may connect"}"#,
+        );
     }
     let upgrade = header(&head, "upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
     if !upgrade {
@@ -103,7 +126,12 @@ fn handle(stream: TcpStream, eng: &mut Engine, model: &Path, id: &str, _port: u1
         let mut sink = [0u8; 8192];
         let _ = s.read(&mut sink);
         return match path.as_str() {
-            "/v1/models" => reply(s, "200 OK", &json!({"object":"list","data":[{"id":id,"object":"model","owned_by":"music-m"}]}).to_string()),
+            "/v1/models" => reply(
+                s,
+                "200 OK",
+                &json!({"object":"list","data":[{"id":id,"object":"model","owned_by":"music-m"}]})
+                    .to_string(),
+            ),
             "/health" => reply(s, "200 OK", r#"{"ok":true}"#),
             _ => reply(s, "404 Not Found", r#"{"error":"not found"}"#),
         };
@@ -112,7 +140,8 @@ fn handle(stream: TcpStream, eng: &mut Engine, model: &Path, id: &str, _port: u1
         return reply(stream, "404 Not Found", r#"{"error":"not found"}"#);
     }
     let mut ws = tungstenite::accept(stream).map_err(|e| anyhow::anyhow!("handshake: {e}"))?;
-    ws.get_ref().set_read_timeout(Some(Duration::from_millis(2)))?;
+    ws.get_ref()
+        .set_read_timeout(Some(Duration::from_millis(2)))?;
     ws.get_ref().set_nodelay(true)?;
     live(&mut ws, eng, model, id)
 }
@@ -127,7 +156,9 @@ fn spawn_encoder(codec: PathBuf) -> (mpsc::Sender<Vec<f32>>, mpsc::Receiver<Vec<
         if s.add_file(&codec, "").is_err() {
             return;
         }
-        let Ok(mut enc) = Encoder::load(&s, "", IN_RVQ) else { return };
+        let Ok(mut enc) = Encoder::load(&s, "", IN_RVQ) else {
+            return;
+        };
         for pcm in rx {
             for c in enc.push(&pcm) {
                 if tx_codes.send(c).is_err() {
@@ -139,7 +170,12 @@ fn spawn_encoder(codec: PathBuf) -> (mpsc::Sender<Vec<f32>>, mpsc::Receiver<Vec<
     (tx, rx_codes)
 }
 
-fn spawn_style(model: PathBuf) -> (mpsc::Sender<Vec<String>>, mpsc::Receiver<Result<[i32; STYLE_RVQ]>>) {
+fn spawn_style(
+    model: PathBuf,
+) -> (
+    mpsc::Sender<Vec<String>>,
+    mpsc::Receiver<Result<[i32; STYLE_RVQ]>>,
+) {
     let (tx, rx) = mpsc::channel::<Vec<String>>();
     let (tx_out, rx_out) = mpsc::channel();
     std::thread::spawn(move || {
@@ -157,12 +193,20 @@ fn send_json(ws: &mut tungstenite::WebSocket<TcpStream>, v: Value) -> Result<()>
     Ok(())
 }
 
-fn live(ws: &mut tungstenite::WebSocket<TcpStream>, eng: &mut Engine, model: &Path, id: &str) -> Result<()> {
+fn live(
+    ws: &mut tungstenite::WebSocket<TcpStream>,
+    eng: &mut Engine,
+    model: &Path,
+    id: &str,
+) -> Result<()> {
     let codec = model.join("spectrostream/codec.safetensors");
     let (enc_tx, codes_rx) = spawn_encoder(codec.clone());
     let (style_tx, style_rx) = spawn_style(model.to_path_buf());
     let dec = DecodeThread::spawn(codec.clone())?;
-    send_json(ws, json!({"type":"ready","model":id,"format":eng.format,"adapter":eng.llm_adapter(),"roles":config::ROLE_NAMES}))?;
+    send_json(
+        ws,
+        json!({"type":"ready","model":id,"format":eng.format,"adapter":eng.llm_adapter(),"roles":config::ROLE_NAMES}),
+    )?;
 
     let mut playing = false;
     let mut start = Instant::now();
@@ -178,7 +222,12 @@ fn live(ws: &mut tungstenite::WebSocket<TcpStream>, eng: &mut Engine, model: &Pa
         loop {
             match ws.read() {
                 Ok(Message::Binary(b)) => {
-                    let pcm: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+                    let pcm: Vec<f32> = b
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect();
                     enc_tx.send(pcm).ok();
                 }
                 Ok(Message::Text(t)) => {
@@ -188,7 +237,10 @@ fn live(ws: &mut tungstenite::WebSocket<TcpStream>, eng: &mut Engine, model: &Pa
                             if let Some(p) = v.get("prompt") {
                                 let prompts: Vec<String> = match p {
                                     Value::String(s) if !s.trim().is_empty() => vec![s.clone()],
-                                    Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+                                    Value::Array(a) => a
+                                        .iter()
+                                        .filter_map(|x| x.as_str().map(String::from))
+                                        .collect(),
                                     _ => Vec::new(),
                                 };
                                 if prompts.is_empty() {
@@ -202,13 +254,17 @@ fn live(ws: &mut tungstenite::WebSocket<TcpStream>, eng: &mut Engine, model: &Pa
                             }
                             if let Some(s) = v.get("settings") {
                                 let mut st: Settings = eng.settings;
-                                let f = |k: &str, d: f32| s.get(k).and_then(|x| x.as_f64()).map_or(d, |x| x as f32);
+                                let f = |k: &str, d: f32| {
+                                    s.get(k).and_then(|x| x.as_f64()).map_or(d, |x| x as f32)
+                                };
                                 st.temperature = f("temperature", st.temperature);
                                 st.top_k = (f("top_k", st.top_k as f32) as usize).clamp(1, 1024);
                                 st.cfg_style = f("cfg_musiccoca", st.cfg_style);
                                 st.cfg_audio = f("cfg_audio", st.cfg_audio);
                                 st.cfg_role = f("cfg_role", st.cfg_role);
-                                st.style_levels = (f("style_levels", st.style_levels as f32) as usize).min(STYLE_RVQ);
+                                st.style_levels = (f("style_levels", st.style_levels as f32)
+                                    as usize)
+                                    .min(STYLE_RVQ);
                                 eng.set_settings(st);
                             }
                             if let Some(s) = v.get("seed").and_then(|x| x.as_u64()) {
@@ -234,11 +290,16 @@ fn live(ws: &mut tungstenite::WebSocket<TcpStream>, eng: &mut Engine, model: &Pa
                 Ok(Message::Close(_)) => return Ok(()),
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e))
-                    if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
                 {
                     break;
                 }
-                Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => return Ok(()),
+                Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                    return Ok(());
+                }
                 Err(e) => return Err(e.into()),
             }
         }
@@ -276,8 +337,11 @@ fn live(ws: &mut tungstenite::WebSocket<TcpStream>, eng: &mut Engine, model: &Pa
             let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
             ws.send(Message::binary(bytes))?;
             sent += 1;
-            if sent % 25 == 0 {
-                send_json(ws, json!({"type":"stats","frame":sent,"ms_per_frame":gpu_ms / made.max(1) as f64,"behind":made < due.saturating_sub(LEAD)}))?;
+            if sent.is_multiple_of(25) {
+                send_json(
+                    ws,
+                    json!({"type":"stats","frame":sent,"ms_per_frame":gpu_ms / made.max(1) as f64,"behind":made < due.saturating_sub(LEAD)}),
+                )?;
             }
         }
         if idle && (!playing || made >= due) {

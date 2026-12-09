@@ -32,7 +32,13 @@ pub struct Generator<'a> {
 
 impl<'a> Generator<'a> {
     /// `llm_store` holds the depthformer, `codec_store` the SpectroStream decoder.
-    pub fn new(llm_store: &'a Store, llm_prefix: &str, codec_store: &'a Store, codec_prefix: &str, seed: u64) -> Result<Self> {
+    pub fn new(
+        llm_store: &'a Store,
+        llm_prefix: &str,
+        codec_store: &'a Store,
+        codec_prefix: &str,
+        seed: u64,
+    ) -> Result<Self> {
         let llm = Llm::load(llm_store, llm_prefix)?;
         let state = llm.initial_state();
         let settings = Settings::default();
@@ -57,9 +63,19 @@ impl<'a> Generator<'a> {
     /// 12 output tokens and 1920 interleaved stereo int16 samples out.
     pub fn step(&mut self, input: Option<&[i32]>) -> ([i32; OUT_RVQ], Vec<i16>) {
         let cond = config::cond_frame(&self.style, input.unwrap_or(&[]), self.role, &self.settings);
-        let tokens = self.llm.step(&cond, &mut self.state, &mut self.sampler as &mut dyn Pick, |_, _| {});
+        let tokens = self.llm.step(
+            &cond,
+            &mut self.state,
+            &mut self.sampler as &mut dyn Pick,
+            |_, _| {},
+        );
         let codes: Vec<i32> = tokens.iter().map(|&t| output_code(t)).collect();
-        let pcm = self.decoder.step(&codes).into_iter().map(to_int16).collect();
+        let pcm = self
+            .decoder
+            .step(&codes)
+            .into_iter()
+            .map(to_int16)
+            .collect();
         (tokens, pcm)
     }
 }

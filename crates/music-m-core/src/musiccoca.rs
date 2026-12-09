@@ -24,14 +24,32 @@ pub struct MusicCoca {
 
 pub fn l2_normalize(v: &[f32]) -> Vec<f32> {
     let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if n == 0.0 { v.to_vec() } else { v.iter().map(|x| x / n).collect() }
+    if n == 0.0 {
+        v.to_vec()
+    } else {
+        v.iter().map(|x| x / n).collect()
+    }
 }
 
 impl MusicCoca {
     /// From files held in memory (the browser). The mapper and the audio
     /// path's two graphs are optional.
-    pub fn from_blobs(spm: &[u8], text: Blob, quantizer: Blob, mapper: Option<Blob>, preprocessor: Option<Blob>, music: Option<Blob>) -> Result<Self> {
-        Ok(Self { spm: Spm::from_bytes(spm)?, text, quantizer, mapper, preprocessor, music })
+    pub fn from_blobs(
+        spm: &[u8],
+        text: Blob,
+        quantizer: Blob,
+        mapper: Option<Blob>,
+        preprocessor: Option<Blob>,
+        music: Option<Blob>,
+    ) -> Result<Self> {
+        Ok(Self {
+            spm: Spm::from_bytes(spm)?,
+            text,
+            quantizer,
+            mapper,
+            preprocessor,
+            music,
+        })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -40,7 +58,13 @@ impl MusicCoca {
             let f = std::fs::File::open(dir.join(name)).with_context(|| format!("open {name}"))?;
             Ok(Blob::Mapped(unsafe { memmap2::Mmap::map(&f)? }))
         };
-        let opt = |name: &str| if dir.join(name).exists() { map(name).ok() } else { None };
+        let opt = |name: &str| {
+            if dir.join(name).exists() {
+                map(name).ok()
+            } else {
+                None
+            }
+        };
         Ok(Self {
             spm: Spm::from_bytes(&map("spm.model")?)?,
             text: map("text_encoder.tflite")?,
@@ -53,7 +77,11 @@ impl MusicCoca {
 
     /// Token ids given to the text encoder (lowercased, no SOS).
     pub fn text_ids(&self, text: &str) -> Vec<i32> {
-        self.spm.encode(&text.to_lowercase()).into_iter().map(|i| i as i32).collect()
+        self.spm
+            .encode(&text.to_lowercase())
+            .into_iter()
+            .map(|i| i as i32)
+            .collect()
     }
 
     /// Raw (unnormalized) text-encoder output.
@@ -62,9 +90,14 @@ impl MusicCoca {
         ids.extend(self.text_ids(text).into_iter().take(MAX_TEXT - 1));
         let n = ids.len();
         ids.resize(MAX_TEXT, 0);
-        let pads: Vec<f32> = (0..MAX_TEXT).map(|i| if i < n { 0.0 } else { 1.0 }).collect();
+        let pads: Vec<f32> = (0..MAX_TEXT)
+            .map(|i| if i < n { 0.0 } else { 1.0 })
+            .collect();
         let model = Model::parse(&self.text)?;
-        let out = model.run(vec![Tensor::i32(vec![1, MAX_TEXT], ids), Tensor::f32(vec![1, MAX_TEXT], pads)])?;
+        let out = model.run(vec![
+            Tensor::i32(vec![1, MAX_TEXT], ids),
+            Tensor::f32(vec![1, MAX_TEXT], pads),
+        ])?;
         Ok(out[0].as_f32()?.to_vec())
     }
 
@@ -77,7 +110,10 @@ impl MusicCoca {
             let mut rng = NumpyRandom::new(seed);
             let noise: Vec<f32> = (0..EMBED_DIM).map(|_| rng.gauss() as f32).collect();
             let model = Model::parse(mapper)?;
-            let out = model.run(vec![Tensor::f32(vec![1, EMBED_DIM], emb), Tensor::f32(vec![1, EMBED_DIM], noise)])?;
+            let out = model.run(vec![
+                Tensor::f32(vec![1, EMBED_DIM], emb),
+                Tensor::f32(vec![1, EMBED_DIM], noise),
+            ])?;
             emb = out[0].as_f32()?.to_vec();
         }
         Ok(l2_normalize(&emb))
@@ -85,8 +121,16 @@ impl MusicCoca {
 
     /// Unnormalized embedding of one 10 s clip of 16 kHz mono audio.
     pub fn embed_clip(&self, clip: &[f32]) -> Result<Vec<f32>> {
-        let prep = Model::parse(self.preprocessor.as_ref().context("audio_preprocessor.tflite is missing")?)?;
-        let music = Model::parse(self.music.as_ref().context("music_encoder.tflite is missing")?)?;
+        let prep = Model::parse(
+            self.preprocessor
+                .as_ref()
+                .context("audio_preprocessor.tflite is missing")?,
+        )?;
+        let music = Model::parse(
+            self.music
+                .as_ref()
+                .context("music_encoder.tflite is missing")?,
+        )?;
         let mut x = clip[..clip.len().min(CLIP_SAMPLES)].to_vec();
         x.resize(CLIP_SAMPLES, 0.0);
         let feats = prep.run(vec![Tensor::f32(vec![1, CLIP_SAMPLES], x)])?;
@@ -115,7 +159,13 @@ impl MusicCoca {
     pub fn embed_audio(&self, samples: &[f32], channels: usize, rate: usize) -> Result<Vec<f32>> {
         let mono: Vec<f32> = samples
             .chunks(channels)
-            .map(|c| if channels == 2 { (c[0] + c[1]) / 2.0 } else { c.iter().sum::<f32>() / channels as f32 })
+            .map(|c| {
+                if channels == 2 {
+                    (c[0] + c[1]) / 2.0
+                } else {
+                    c.iter().sum::<f32>() / channels as f32
+                }
+            })
             .collect();
         self.embed_audio_16k(&crate::resample::resample(&mono, rate, SAMPLE_RATE))
     }
@@ -140,9 +190,15 @@ impl NumpyRandom {
         let mut mt = [0u32; 624];
         mt[0] = seed;
         for i in 1..624 {
-            mt[i] = 1_812_433_253u32.wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_add(i as u32);
+            mt[i] = 1_812_433_253u32
+                .wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30))
+                .wrapping_add(i as u32);
         }
-        Self { mt, pos: 624, spare: None }
+        Self {
+            mt,
+            pos: 624,
+            spare: None,
+        }
     }
 
     pub fn next_u32(&mut self) -> u32 {

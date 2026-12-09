@@ -4,9 +4,17 @@
 #[derive(Clone, Copy)]
 pub enum Mat<'a> {
     /// `w[i * out + o]`: JAX `Dense` kernels, `[in, out]`.
-    InOut { w: &'a [f32], inp: usize, out: usize },
+    InOut {
+        w: &'a [f32],
+        inp: usize,
+        out: usize,
+    },
     /// `w[o * inp + i]`: einsum kernels like `dnh`, `[out, in]`.
-    OutIn { w: &'a [f32], inp: usize, out: usize },
+    OutIn {
+        w: &'a [f32],
+        inp: usize,
+        out: usize,
+    },
 }
 
 impl Mat<'_> {
@@ -91,7 +99,9 @@ pub fn par_chunks(y: &mut [f32], size: usize, f: impl Fn(usize, &mut [f32]) + Sy
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
-        y.par_chunks_mut(size).enumerate().for_each(|(i, c)| f(i * size, c));
+        y.par_chunks_mut(size)
+            .enumerate()
+            .for_each(|(i, c)| f(i * size, c));
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -128,7 +138,11 @@ pub fn layer_norm(x: &[f32], scale: &[f32], bias: &[f32], eps: f32) -> Vec<f32> 
     let mean = x.iter().sum::<f32>() / n;
     let var = x.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n;
     let r = 1.0 / (var + eps).sqrt();
-    x.iter().zip(scale).zip(bias).map(|((v, s), b)| (v - mean) * r * s + b).collect()
+    x.iter()
+        .zip(scale)
+        .zip(bias)
+        .map(|((v, s), b)| (v - mean) * r * s + b)
+        .collect()
 }
 
 /// GELU, tanh approximation (`nn.gelu_approx`).

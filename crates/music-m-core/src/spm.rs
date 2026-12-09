@@ -112,8 +112,12 @@ impl Spm {
             40 => unk_id = n,
             _ => {}
         })?;
-        ensure!(model_type == 1, "only unigram SentencePiece models are supported");
-        let (mut charsmap, mut add_dummy_prefix, mut remove_extra_ws, mut escape_ws) = (Vec::new(), true, true, true);
+        ensure!(
+            model_type == 1,
+            "only unigram SentencePiece models are supported"
+        );
+        let (mut charsmap, mut add_dummy_prefix, mut remove_extra_ws, mut escape_ws) =
+            (Vec::new(), true, true, true);
         fields(&normalizer, |f, v, n| match f {
             2 => charsmap = v.to_vec(),
             3 => add_dummy_prefix = n != 0,
@@ -123,7 +127,10 @@ impl Spm {
         })?;
         let (trie, normalized) = if charsmap.len() >= 4 {
             let n = u32::from_le_bytes(charsmap[..4].try_into().unwrap()) as usize;
-            let trie = charsmap[4..4 + n].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+            let trie = charsmap[4..4 + n]
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
             (trie, charsmap[4 + n..].to_vec())
         } else {
             (Vec::new(), Vec::new())
@@ -143,10 +150,12 @@ impl Spm {
                     }
                 }
                 Kind::Byte => {
-                    if let Some(h) = s.strip_prefix("<0x").and_then(|h| h.strip_suffix('>')) {
-                        if let Ok(v) = u8::from_str_radix(h, 16) {
-                            byte_ids[v as usize] = i;
-                        }
+                    if let Some(v) = s
+                        .strip_prefix("<0x")
+                        .and_then(|h| h.strip_suffix('>'))
+                        .and_then(|h| u8::from_str_radix(h, 16).ok())
+                    {
+                        byte_ids[v as usize] = i;
                     }
                 }
                 _ => {}
@@ -198,7 +207,10 @@ impl Spm {
             pos ^= offset(unit);
             if has_leaf(unit) {
                 let v = value(self.trie[pos]);
-                let end = self.normalized[v..].iter().position(|&b| b == 0).map_or(self.normalized.len(), |e| v + e);
+                let end = self.normalized[v..]
+                    .iter()
+                    .position(|&b| b == 0)
+                    .map_or(self.normalized.len(), |e| v + e);
                 best = Some((i + 1, &self.normalized[v..end]));
             }
         }
@@ -262,8 +274,11 @@ impl Spm {
                 }
                 if let Some(&id) = self.lookup.get(&s[bounds[a]..bounds[b]]) {
                     let (_, score, kind) = &self.pieces[id];
-                    let score =
-                        if *kind == Kind::User { (bounds[b] - bounds[a]) as f32 * self.max_score - 0.1 } else { *score };
+                    let score = if *kind == Kind::User {
+                        (bounds[b] - bounds[a]) as f32 * self.max_score - 0.1
+                    } else {
+                        *score
+                    };
                     let cand = best[a].0 + score;
                     if best[b].1 == usize::MAX || cand > best[b].0 {
                         best[b] = (cand, a, id);
@@ -289,7 +304,11 @@ impl Spm {
         let mut ids = Vec::new();
         for (a, b, id) in path {
             if id == self.unk_id && self.byte_fallback {
-                ids.extend(s[bounds[a]..bounds[b]].bytes().map(|byte| self.byte_ids[byte as usize]));
+                ids.extend(
+                    s[bounds[a]..bounds[b]]
+                        .bytes()
+                        .map(|byte| self.byte_ids[byte as usize]),
+                );
             } else {
                 ids.push(id);
             }

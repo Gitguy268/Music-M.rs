@@ -1,0 +1,66 @@
+# On a version tag: builds the music-m program for macOS, Linux and Windows plus
+# the browser package, and attaches them to the GitHub release.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: linux-x86_64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked -p music-m --target ${{ matrix.target }}
+      - shell: bash
+        run: |
+          mkdir -p dist/music-m-${{ matrix.name }}
+          cp target/${{ matrix.target }}/release/music-m* dist/music-m-${{ matrix.name }}/ 2>/dev/null || true
+          rm -f dist/music-m-${{ matrix.name }}/*.d
+          cp LICENSE NOTICE README.md dist/music-m-${{ matrix.name }}/
+          cd dist && 7z a ../music-m-${{ matrix.name }}.zip music-m-${{ matrix.name }} >/dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: music-m-${{ matrix.name }}
+          path: music-m-${{ matrix.name }}.zip
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.129
+      - run: tools/build_web.sh
+      - run: cp LICENSE NOTICE web/ && cd web && zip -qr ../music-m-web.zip .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: music-m-web
+          path: music-m-web.zip
+  publish:
+    needs: [build, web]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum *.zip > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" *.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Builds of music-m $GITHUB_REF_NAME. Weights: https://huggingface.co/Lucasgitguy-co/Music-M.rs" || \
+          gh release upload "$GITHUB_REF_NAME" *.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber

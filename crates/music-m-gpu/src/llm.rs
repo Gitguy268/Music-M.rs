@@ -44,7 +44,12 @@ pub struct Loader {
 
 impl Loader {
     pub fn new(gpu: Arc<Gpu>) -> Self {
-        Self { gpu, fmt: None, bufs: HashMap::new(), cpu: HashMap::new() }
+        Self {
+            gpu,
+            fmt: None,
+            bufs: HashMap::new(),
+            cpu: HashMap::new(),
+        }
     }
 
     /// Uploads every tensor of `store`; conditioning tables stay on the CPU.
@@ -53,7 +58,8 @@ impl Loader {
             let bytes = store.bytes(name)?;
             let shape = store.shape(name)?.to_vec();
             if name.starts_with("cond.") {
-                self.cpu.insert(name.clone(), (bytemuck::pod_collect_to_vec(bytes), shape));
+                self.cpu
+                    .insert(name.clone(), (bytemuck::pod_collect_to_vec(bytes), shape));
                 continue;
             }
             if name.ends_with(".q4") {
@@ -61,7 +67,8 @@ impl Loader {
             } else if name.ends_with(".q8") {
                 self.fmt = Some(Fmt::Q8);
             }
-            self.bufs.insert(name.clone(), (self.gpu.upload(name, bytes), shape));
+            self.bufs
+                .insert(name.clone(), (self.gpu.upload(name, bytes), shape));
         }
         Ok(())
     }
@@ -77,17 +84,31 @@ impl Loader {
             bail!("missing matrix {name}")
         };
         let (w, shape) = self.bufs.remove(&wname).unwrap();
-        let cols = if fmt == Fmt::Q4 { shape[1] * 2 } else { shape[1] };
-        let s = if fmt == Fmt::F16 { None } else { Some(self.take(&format!("{name}.s"))?) };
+        let cols = if fmt == Fmt::Q4 {
+            shape[1] * 2
+        } else {
+            shape[1]
+        };
+        let s = if fmt == Fmt::F16 {
+            None
+        } else {
+            Some(self.take(&format!("{name}.s"))?)
+        };
         Ok(GMat { w, s, cols, fmt })
     }
 
     fn take(&mut self, name: &str) -> Result<wgpu::Buffer> {
-        Ok(self.bufs.remove(name).with_context(|| format!("missing {name}"))?.0)
+        Ok(self
+            .bufs
+            .remove(name)
+            .with_context(|| format!("missing {name}"))?
+            .0)
     }
 
     fn cpu(&mut self, name: &str) -> Result<(Vec<half::f16>, Vec<usize>)> {
-        self.cpu.remove(name).with_context(|| format!("missing {name}"))
+        self.cpu
+            .remove(name)
+            .with_context(|| format!("missing {name}"))
     }
 }
 
@@ -223,31 +244,80 @@ impl<'g> Builder<'g> {
     fn push(&mut self, key: &'static str, bufs: &[&wgpu::Buffer], uniform: &[u32], groups: u32) {
         let pipe = self.pipe(key);
         let u = self.gpu.uniform(uniform);
-        let mut entries: Vec<wgpu::BindGroupEntry> =
-            bufs.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
-        entries.push(wgpu::BindGroupEntry { binding: bufs.len() as u32, resource: u.as_entire_binding() });
-        let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(key),
-            layout: &self.pipes[pipe].get_bind_group_layout(0),
-            entries: &entries,
+        let mut entries: Vec<wgpu::BindGroupEntry> = bufs
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        entries.push(wgpu::BindGroupEntry {
+            binding: bufs.len() as u32,
+            resource: u.as_entire_binding(),
         });
+        let bind = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(key),
+                layout: &self.pipes[pipe].get_bind_group_layout(0),
+                entries: &entries,
+            });
         self.cmds.push(Cmd { pipe, bind, groups });
     }
 
     /// `y[out_off..] = m[row_off..row_off+rows] · x` with flags 1 bias, 2 gelu, 4 soft cap.
     #[allow(clippy::too_many_arguments)]
-    fn matvec(&mut self, m: &GMat, x: &wgpu::Buffer, y: &wgpu::Buffer, bias: Option<&wgpu::Buffer>, flags: u32, row_off: usize, rows: usize, out_off: usize) {
+    fn matvec(
+        &mut self,
+        m: &GMat,
+        x: &wgpu::Buffer,
+        y: &wgpu::Buffer,
+        bias: Option<&wgpu::Buffer>,
+        flags: u32,
+        row_off: usize,
+        rows: usize,
+        out_off: usize,
+    ) {
         let dummy = self.dummy.clone();
         let s = m.s.as_ref().unwrap_or(&dummy);
         let b = bias.unwrap_or(&dummy);
         let f = flags | if bias.is_some() { 1 } else { 0 };
         let key = ["matvec0", "matvec1", "matvec2"][m.fmt as usize];
-        self.push(key, &[&m.w, s, x, y, b], &[rows as u32, m.cols as u32, row_off as u32, f, out_off as u32, 0, 0, 0], rows.div_ceil(16) as u32);
+        self.push(
+            key,
+            &[&m.w, s, x, y, b],
+            &[
+                rows as u32,
+                m.cols as u32,
+                row_off as u32,
+                f,
+                out_off as u32,
+                0,
+                0,
+                0,
+            ],
+            rows.div_ceil(16) as u32,
+        );
     }
 
-    fn norm(&mut self, x: &wgpu::Buffer, scale: &wgpu::Buffer, bias: Option<&wgpu::Buffer>, y: &wgpu::Buffer, n: usize, mode: u32) {
+    fn norm(
+        &mut self,
+        x: &wgpu::Buffer,
+        scale: &wgpu::Buffer,
+        bias: Option<&wgpu::Buffer>,
+        y: &wgpu::Buffer,
+        n: usize,
+        mode: u32,
+    ) {
         let dummy = self.dummy.clone();
-        self.push("norm", &[x, scale, bias.unwrap_or(&dummy), y], &[n as u32, mode, config::NORM_EPS.to_bits(), 0], 1);
+        self.push(
+            "norm",
+            &[x, scale, bias.unwrap_or(&dummy), y],
+            &[n as u32, mode, config::NORM_EPS.to_bits(), 0],
+            1,
+        );
     }
 }
 
@@ -256,10 +326,22 @@ impl GpuLlm {
         let gpu = ld.gpu.clone();
         let fmt = ld.fmt.unwrap_or(Fmt::F16);
         let g = &*gpu;
-        let mut b = Builder { gpu: g, pipes: Vec::new(), keys: HashMap::new(), cmds: Vec::new(), dummy: g.zeros("dummy", 4) };
+        let mut b = Builder {
+            gpu: g,
+            pipes: Vec::new(),
+            keys: HashMap::new(),
+            cmds: Vec::new(),
+            dummy: g.zeros("dummy", 4),
+        };
 
         let mut caches = Vec::new();
-        let load_attn = |ld: &mut Loader, p: &str, d: Dims, sink: bool, cross: bool, caches: &mut Vec<wgpu::Buffer>| -> Result<Attn> {
+        let load_attn = |ld: &mut Loader,
+                         p: &str,
+                         d: Dims,
+                         sink: bool,
+                         cross: bool,
+                         caches: &mut Vec<wgpu::Buffer>|
+         -> Result<Attn> {
             let w = d.heads * d.head_dim;
             let kc = g.zeros(&format!("{p}.kc"), (d.past + 1) * w);
             let vc = g.zeros(&format!("{p}.vc"), (d.past + 1) * w);
@@ -268,11 +350,27 @@ impl GpuLlm {
             Ok(Attn {
                 pre: ld.take(&format!("{p}.pre"))?,
                 post: ld.take(&format!("{p}.post"))?,
-                qkv: if cross { None } else { Some(ld.mat(&format!("{p}.qkv"))?) },
-                q: if cross { Some(ld.mat(&format!("{p}.q"))?) } else { None },
-                kv: if cross { Some(ld.mat(&format!("{p}.kv"))?) } else { None },
+                qkv: if cross {
+                    None
+                } else {
+                    Some(ld.mat(&format!("{p}.qkv"))?)
+                },
+                q: if cross {
+                    Some(ld.mat(&format!("{p}.q"))?)
+                } else {
+                    None
+                },
+                kv: if cross {
+                    Some(ld.mat(&format!("{p}.kv"))?)
+                } else {
+                    None
+                },
                 o: ld.mat(&format!("{p}.o"))?,
-                sink: if sink { Some(ld.take(&format!("{p}.sink"))?) } else { None },
+                sink: if sink {
+                    Some(ld.take(&format!("{p}.sink"))?)
+                } else {
+                    None
+                },
                 kc,
                 vc,
             })
@@ -287,12 +385,29 @@ impl GpuLlm {
                 b2: ld.take(&format!("{p}.b2"))?,
             })
         };
-        let layers = |ld: &mut Loader, tag: &str, d: Dims, sink: bool, cross: bool, caches: &mut Vec<wgpu::Buffer>| -> Result<Vec<Layer>> {
+        let layers = |ld: &mut Loader,
+                      tag: &str,
+                      d: Dims,
+                      sink: bool,
+                      cross: bool,
+                      caches: &mut Vec<wgpu::Buffer>|
+         -> Result<Vec<Layer>> {
             (0..d.layers)
                 .map(|i| {
                     Ok(Layer {
                         sa: load_attn(ld, &format!("{tag}.{i}.sa"), d, sink, false, caches)?,
-                        ca: if cross { Some(load_attn(ld, &format!("{tag}.{i}.ca"), d, sink, true, caches)?) } else { None },
+                        ca: if cross {
+                            Some(load_attn(
+                                ld,
+                                &format!("{tag}.{i}.ca"),
+                                d,
+                                sink,
+                                true,
+                                caches,
+                            )?)
+                        } else {
+                            None
+                        },
                         ff: load_ffn(ld, &format!("{tag}.{i}.ff"))?,
                     })
                 })
@@ -315,9 +430,13 @@ impl GpuLlm {
         let enc_in = g.zeros("enc_in", ENCODER.model);
         let state = g.zeros("state", 4);
         let rope_frame = g.zeros("rope_frame", ROPE_ROW);
-        let rope_depth = g.upload("rope_depth", bytemuck::cast_slice(&(0..OUT_RVQ).flat_map(rope_row).collect::<Vec<f32>>()));
-        let keep_t: Vec<f32> =
-            (0..64).map(|d| 1.0 - (config::DAD_RATE - config::DAD_ALPHA.powi(d as i32)).max(0.0)).collect();
+        let rope_depth = g.upload(
+            "rope_depth",
+            bytemuck::cast_slice(&(0..OUT_RVQ).flat_map(rope_row).collect::<Vec<f32>>()),
+        );
+        let keep_t: Vec<f32> = (0..64)
+            .map(|d| 1.0 - (config::DAD_RATE - config::DAD_ALPHA.powi(d)).max(0.0))
+            .collect();
         let keep_buf = g.upload("dad_keep", bytemuck::cast_slice(&keep_t));
         let noise = g.zeros("noise", OUT_RVQ * 1024);
         let forced = g.zeros("forced", OUT_RVQ);
@@ -332,28 +451,87 @@ impl GpuLlm {
         let gin = g.zeros("depth_in", TEMPORAL.model);
 
         // One attention sublayer: pre-norm, projections, RoPE + cache, attend, out, post-norm add.
-        let attn = |b: &mut Builder, a: &Attn, x: &wgpu::Buffer, act: &Act, source: Option<&wgpu::Buffer>, d: Dims, pos: u32, rope: &wgpu::Buffer, row: usize, dad: bool| {
+        let attn = |b: &mut Builder,
+                    a: &Attn,
+                    x: &wgpu::Buffer,
+                    act: &Act,
+                    source: Option<&wgpu::Buffer>,
+                    d: Dims,
+                    pos: u32,
+                    rope: &wgpu::Buffer,
+                    row: usize,
+                    dad: bool| {
             let w = d.heads * d.head_dim;
             b.norm(x, &a.pre, None, &act.h, d.model, 0);
             match (source, &a.qkv) {
                 (None, Some(qkv)) => {
                     b.matvec(qkv, &act.h, &act.qkv, None, 0, 0, 3 * w, 0);
-                    let u = [d.head_dim as u32, w as u32, 0, w as u32, (d.past + 1) as u32, row as u32, (1.0 / (d.head_dim as f32).sqrt()).to_bits(), pos];
-                    b.push("rope", &[&act.qkv, &act.qkv, &act.qo, &a.kc, &a.vc, rope, &state], &u, d.heads as u32);
+                    let u = [
+                        d.head_dim as u32,
+                        w as u32,
+                        0,
+                        w as u32,
+                        (d.past + 1) as u32,
+                        row as u32,
+                        (1.0 / (d.head_dim as f32).sqrt()).to_bits(),
+                        pos,
+                    ];
+                    b.push(
+                        "rope",
+                        &[&act.qkv, &act.qkv, &act.qo, &a.kc, &a.vc, rope, &state],
+                        &u,
+                        d.heads as u32,
+                    );
                 }
                 (Some(src), _) => {
                     // q from the stream into qkv[0..w], k|v from the source into ctx-sized scratch.
                     b.matvec(a.q.as_ref().unwrap(), &act.h, &act.y, None, 0, 0, w, 0);
                     b.matvec(a.kv.as_ref().unwrap(), src, &act.qkv, None, 0, 0, 2 * w, 0);
-                    let u = [d.head_dim as u32, w as u32, 0, 0, (d.past + 1) as u32, row as u32, (1.0 / (d.head_dim as f32).sqrt()).to_bits(), pos];
-                    b.push("rope", &[&act.y, &act.qkv, &act.qo, &a.kc, &a.vc, rope, &state], &u, d.heads as u32);
+                    let u = [
+                        d.head_dim as u32,
+                        w as u32,
+                        0,
+                        0,
+                        (d.past + 1) as u32,
+                        row as u32,
+                        (1.0 / (d.head_dim as f32).sqrt()).to_bits(),
+                        pos,
+                    ];
+                    b.push(
+                        "rope",
+                        &[&act.y, &act.qkv, &act.qo, &a.kc, &a.vc, rope, &state],
+                        &u,
+                        d.heads as u32,
+                    );
                 }
                 _ => unreachable!(),
             }
             let dummy = b.dummy.clone();
             let flags = a.sink.is_some() as u32 | (dad as u32) << 1;
-            let u = [d.head_dim as u32, w as u32, (d.past + 1) as u32, d.past as u32, flags, pos, 0, 0];
-            b.push("attend", &[&act.qo, &a.kc, &a.vc, a.sink.as_ref().unwrap_or(&dummy), &act.ctx, &state, &keep_buf], &u, d.heads as u32);
+            let u = [
+                d.head_dim as u32,
+                w as u32,
+                (d.past + 1) as u32,
+                d.past as u32,
+                flags,
+                pos,
+                0,
+                0,
+            ];
+            b.push(
+                "attend",
+                &[
+                    &act.qo,
+                    &a.kc,
+                    &a.vc,
+                    a.sink.as_ref().unwrap_or(&dummy),
+                    &act.ctx,
+                    &state,
+                    &keep_buf,
+                ],
+                &u,
+                d.heads as u32,
+            );
             b.matvec(&a.o, &act.ctx, &act.y, None, 0, 0, d.model, 0);
             b.norm(&act.y, &a.post, None, x, d.model, 1);
         };
@@ -366,19 +544,62 @@ impl GpuLlm {
 
         // Encoder (its stream buffer is filled from `enc_in` at the start of each frame).
         for l in &enc {
-            attn(&mut b, &l.sa, &ea.x, &ea, None, ENCODER, POS_FRAME, &rope_frame, 0, false);
+            attn(
+                &mut b,
+                &l.sa,
+                &ea.x,
+                &ea,
+                None,
+                ENCODER,
+                POS_FRAME,
+                &rope_frame,
+                0,
+                false,
+            );
             ffn(&mut b, &l.ff, &ea.x, &ea, ENCODER);
         }
         b.norm(&ea.x, &enc_ln.0, Some(&enc_ln.1), &src, ENCODER.model, 2);
 
         // Temporal decoder input: mean of the previous frame's token embeddings.
         let m = TEMPORAL.model;
-        let u = [m as u32, OUT_RVQ as u32, 0, ((m as f32).sqrt() / OUT_RVQ as f32).to_bits()];
+        let u = [
+            m as u32,
+            OUT_RVQ as u32,
+            0,
+            ((m as f32).sqrt() / OUT_RVQ as f32).to_bits(),
+        ];
         let dummy = b.dummy.clone();
-        b.push(["gather0", "gather1", "gather2"][embed.fmt as usize], &[&embed.w, embed.s.as_ref().unwrap_or(&dummy), &tokens, &ta.x], &u, (m as u32).div_ceil(256));
+        b.push(
+            ["gather0", "gather1", "gather2"][embed.fmt as usize],
+            &[&embed.w, embed.s.as_ref().unwrap_or(&dummy), &tokens, &ta.x],
+            &u,
+            (m as u32).div_ceil(256),
+        );
         for l in &tmp {
-            attn(&mut b, &l.sa, &ta.x, &ta, None, TEMPORAL, POS_FRAME, &rope_frame, 0, true);
-            attn(&mut b, l.ca.as_ref().unwrap(), &ta.x, &ta, Some(&src), TEMPORAL, POS_FRAME, &rope_frame, 0, false);
+            attn(
+                &mut b,
+                &l.sa,
+                &ta.x,
+                &ta,
+                None,
+                TEMPORAL,
+                POS_FRAME,
+                &rope_frame,
+                0,
+                true,
+            );
+            attn(
+                &mut b,
+                l.ca.as_ref().unwrap(),
+                &ta.x,
+                &ta,
+                Some(&src),
+                TEMPORAL,
+                POS_FRAME,
+                &rope_frame,
+                0,
+                false,
+            );
             ffn(&mut b, &l.ff, &ta.x, &ta, TEMPORAL);
         }
 
@@ -388,21 +609,55 @@ impl GpuLlm {
                 &ta.x
             } else {
                 let u = [m as u32, 1, (r - 1) as u32, (m as f32).sqrt().to_bits()];
-                b.push(["gather0", "gather1", "gather2"][embed.fmt as usize], &[&embed.w, embed.s.as_ref().unwrap_or(&dummy), &tokens, &gin], &u, (m as u32).div_ceil(256));
+                b.push(
+                    ["gather0", "gather1", "gather2"][embed.fmt as usize],
+                    &[&embed.w, embed.s.as_ref().unwrap_or(&dummy), &tokens, &gin],
+                    &u,
+                    (m as u32).div_ceil(256),
+                );
                 &gin
             };
             b.matvec(&adapter, input, &da.x, None, 0, 0, DEPTH.model, 0);
             for l in &dep {
-                attn(&mut b, &l.sa, &da.x, &da, None, DEPTH, r as u32, &rope_depth, r, false);
+                attn(
+                    &mut b,
+                    &l.sa,
+                    &da.x,
+                    &da,
+                    None,
+                    DEPTH,
+                    r as u32,
+                    &rope_depth,
+                    r,
+                    false,
+                );
                 ffn(&mut b, &l.ff, &da.x, &da, DEPTH);
             }
             b.norm(&da.x, &dep_ln.0, Some(&dep_ln.1), &da.h, DEPTH.model, 2);
             let lo = config::NUM_RESERVED_TOKENS + r * config::CODEBOOK_SIZE;
-            b.matvec(&to_logits, &da.h, &logits, Some(&logits_bias), 4, lo, 1024, 0);
-            b.push("sample", &[&logits, &noise, &forced, &tokens, &dbg, &samp], &[r as u32, lo as u32, 0, 0], 1);
+            b.matvec(
+                &to_logits,
+                &da.h,
+                &logits,
+                Some(&logits_bias),
+                4,
+                lo,
+                1024,
+                0,
+            );
+            b.push(
+                "sample",
+                &[&logits, &noise, &forced, &tokens, &dbg, &samp],
+                &[r as u32, lo as u32, 0, 0],
+                1,
+            );
         }
 
-        ensure!(ld.bufs.is_empty(), "unused tensors: {:?}", ld.bufs.keys().take(5).collect::<Vec<_>>());
+        ensure!(
+            ld.bufs.is_empty(),
+            "unused tensors: {:?}",
+            ld.bufs.keys().take(5).collect::<Vec<_>>()
+        );
         let pipes = std::mem::take(&mut b.pipes);
         let cmds = std::mem::take(&mut b.cmds);
         let enc_stream = ea.x.clone();
@@ -435,7 +690,10 @@ impl GpuLlm {
         let mut style = vec![0.0f32; se];
         for r in 0..config::STYLE_RVQ {
             let row = cond[r] as usize + r * config::STYLE_ROWS_PER_LEVEL;
-            for (a, b) in style.iter_mut().zip(&self.cond_style[row * se..(row + 1) * se]) {
+            for (a, b) in style
+                .iter_mut()
+                .zip(&self.cond_style[row * se..(row + 1) * se])
+            {
                 *a += b.to_f32();
             }
         }
@@ -448,13 +706,19 @@ impl GpuLlm {
         let mut offset = 0usize;
         for (c, rows) in config::REGULAR_ROWS.iter().enumerate() {
             let row = offset + cond[config::STYLE_RVQ + c] as usize;
-            for (a, b) in regular.iter_mut().zip(&self.cond_regular[row * m..(row + 1) * m]) {
+            for (a, b) in regular
+                .iter_mut()
+                .zip(&self.cond_regular[row * m..(row + 1) * m])
+            {
                 *a += b.to_f32();
             }
             offset += rows;
         }
         let n = config::REGULAR_ROWS.len() as f32;
-        out.iter().zip(&regular).map(|(a, b)| 0.5 * (a + b / n)).collect()
+        out.iter()
+            .zip(&regular)
+            .map(|(a, b)| 0.5 * (a + b / n))
+            .collect()
     }
 
     /// The GPU in use, for example "Apple M4 (Metal)".
@@ -488,15 +752,39 @@ impl GpuLlm {
     ) -> Result<([i32; OUT_RVQ], Option<Vec<f32>>)> {
         ensure!(noise.len() == OUT_RVQ * 1024, "noise must be 12 x 1024");
         let g = &*self.gpu;
-        g.queue.write_buffer(&self.samp, 0, bytemuck::cast_slice(&[top_k as f32, temperature, 0.0, 0.0]));
-        g.queue.write_buffer(&self.enc_in, 0, bytemuck::cast_slice(&self.embed_conditioning(cond)));
-        g.queue.write_buffer(&self.state, 0, bytemuck::cast_slice(&[self.frame as u32, 0, 0, 0]));
-        g.queue.write_buffer(&self.rope_frame, 0, bytemuck::cast_slice(&rope_row(self.frame)));
-        g.queue.write_buffer(&self.noise, 0, bytemuck::cast_slice(noise));
-        g.queue.write_buffer(&self.forced, 0, bytemuck::cast_slice(forced));
+        g.queue.write_buffer(
+            &self.samp,
+            0,
+            bytemuck::cast_slice(&[top_k as f32, temperature, 0.0, 0.0]),
+        );
+        g.queue.write_buffer(
+            &self.enc_in,
+            0,
+            bytemuck::cast_slice(&self.embed_conditioning(cond)),
+        );
+        g.queue.write_buffer(
+            &self.state,
+            0,
+            bytemuck::cast_slice(&[self.frame as u32, 0, 0, 0]),
+        );
+        g.queue.write_buffer(
+            &self.rope_frame,
+            0,
+            bytemuck::cast_slice(&rope_row(self.frame)),
+        );
+        g.queue
+            .write_buffer(&self.noise, 0, bytemuck::cast_slice(noise));
+        g.queue
+            .write_buffer(&self.forced, 0, bytemuck::cast_slice(forced));
         let mut enc = g.device.create_command_encoder(&Default::default());
         // The encoder stream starts from the conditioning embedding.
-        enc.copy_buffer_to_buffer(&self.enc_in, 0, &self.enc_stream, 0, (ENCODER.model * 4) as u64);
+        enc.copy_buffer_to_buffer(
+            &self.enc_in,
+            0,
+            &self.enc_stream,
+            0,
+            (ENCODER.model * 4) as u64,
+        );
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             let mut last = usize::MAX;
@@ -510,7 +798,11 @@ impl GpuLlm {
             }
         }
         let tok_bytes = (OUT_RVQ * 4) as u64;
-        let dbg_bytes = if logits { (OUT_RVQ * 1024 * 4) as u64 } else { 0 };
+        let dbg_bytes = if logits {
+            (OUT_RVQ * 1024 * 4) as u64
+        } else {
+            0
+        };
         let staging = g.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("step readback"),
             size: tok_bytes + dbg_bytes,

@@ -100,7 +100,8 @@ impl Store {
         let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
         // SAFETY: model files are not changed while they are in use.
         let map = unsafe { memmap2::Mmap::map(&file)? };
-        self.add_blob(Blob::Mapped(map), prefix).with_context(|| format!("read {}", path.display()))
+        self.add_blob(Blob::Mapped(map), prefix)
+            .with_context(|| format!("read {}", path.display()))
     }
 
     /// Adds the tensors of a safetensors file held in memory.
@@ -109,14 +110,21 @@ impl Store {
         let (header_len, meta) = safetensors::SafeTensors::read_metadata(&blob)?;
         let base = 8 + header_len;
         if let Some(m) = meta.metadata() {
-            self.metadata.extend(m.iter().map(|(k, v)| (k.clone(), v.clone())));
+            self.metadata
+                .extend(m.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         for (name, info) in meta.tensors() {
             let dtype = DType::parse(&format!("{:?}", info.dtype))?;
             let (s, e) = info.data_offsets;
             self.entries.insert(
                 format!("{prefix}{name}"),
-                Entry { dtype, shape: info.shape.clone(), file: index, start: base + s, end: base + e },
+                Entry {
+                    dtype,
+                    shape: info.shape.clone(),
+                    file: index,
+                    start: base + s,
+                    end: base + e,
+                },
             );
         }
         self.files.push(blob);
@@ -128,7 +136,9 @@ impl Store {
     }
 
     pub fn entry(&self, name: &str) -> Result<&Entry> {
-        self.entries.get(name).ok_or_else(|| anyhow!("missing tensor {name}"))
+        self.entries
+            .get(name)
+            .ok_or_else(|| anyhow!("missing tensor {name}"))
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -147,13 +157,21 @@ impl Store {
         Ok(match e.dtype {
             DType::F32 => match bytemuck::try_cast_slice::<u8, f32>(b) {
                 Ok(s) => Cow::Borrowed(s),
-                Err(_) => Cow::Owned(b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()),
+                Err(_) => Cow::Owned(
+                    b.chunks_exact(4)
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect(),
+                ),
             },
             DType::F16 => Cow::Owned(
-                b.chunks_exact(2).map(|c| half::f16::from_le_bytes([c[0], c[1]]).to_f32()).collect(),
+                b.chunks_exact(2)
+                    .map(|c| half::f16::from_le_bytes([c[0], c[1]]).to_f32())
+                    .collect(),
             ),
             DType::BF16 => Cow::Owned(
-                b.chunks_exact(2).map(|c| half::bf16::from_le_bytes([c[0], c[1]]).to_f32()).collect(),
+                b.chunks_exact(2)
+                    .map(|c| half::bf16::from_le_bytes([c[0], c[1]]).to_f32())
+                    .collect(),
             ),
             other => bail!("{name}: expected a float tensor, got {other:?}"),
         })

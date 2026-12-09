@@ -1,0 +1,8 @@
+# Music-M.rs
+
+> Google's Magenta RealTime 3 live music model rebuilt in Rust, running in the browser with WebGPU. Text or audio style in, 48 kHz stereo music out; can accompany an uploaded track.
+
+- [Source code (Apache-2.0)](https://github.com/Gitguy268/Music-M.rs)
+- [Weights, q4/q8/f16 (CC-BY-4.0, Google's terms of use)](https://huggingface.co/Lucasgitguy-co/Music-M.rs)
+- [Original model: google/magenta-realtime-3](https://huggingface.co/google/magenta-realtime-3)
+- [Weight file format](https://github.com/Gitguy268/Music-M.rs/blob/main/docs/FORMAT.md)

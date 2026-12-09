@@ -21,7 +21,11 @@ pub struct Frame {
 
 impl Frame {
     pub fn zeros(f: usize, c: usize) -> Self {
-        Self { f, c, v: vec![0.0; f * c] }
+        Self {
+            f,
+            c,
+            v: vec![0.0; f * c],
+        }
     }
     pub(crate) fn at(&self, f: usize) -> &[f32] {
         &self.v[f * self.c..(f + 1) * self.c]
@@ -31,14 +35,31 @@ impl Frame {
 pub(crate) fn elu(frames: &[Frame]) -> Vec<Frame> {
     frames
         .iter()
-        .map(|fr| Frame { f: fr.f, c: fr.c, v: fr.v.iter().map(|&x| if x > 0.0 { x } else { x.exp_m1() }).collect() })
+        .map(|fr| Frame {
+            f: fr.f,
+            c: fr.c,
+            v: fr
+                .v
+                .iter()
+                .map(|&x| if x > 0.0 { x } else { x.exp_m1() })
+                .collect(),
+        })
         .collect()
 }
 
 /// `C[m][n] += A[m][k] · B[k][n]`, with row strides `rsa`, `n` for B and
 /// `rsc` (all columns contiguous).
 #[allow(clippy::too_many_arguments)]
-fn gemm_acc(m: usize, k: usize, n: usize, a: &[f32], rsa: usize, b: &[f32], c: &mut [f32], rsc: usize) {
+fn gemm_acc(
+    m: usize,
+    k: usize,
+    n: usize,
+    a: &[f32],
+    rsa: usize,
+    b: &[f32],
+    c: &mut [f32],
+    rsc: usize,
+) {
     if m == 0 {
         return;
     }
@@ -46,13 +67,43 @@ fn gemm_acc(m: usize, k: usize, n: usize, a: &[f32], rsa: usize, b: &[f32], c: &
     #[cfg(target_os = "macos")]
     if !matches!(std::env::var("MUSIC_M_NO_ACCELERATE").as_deref(), Ok("1")) {
         // SAFETY: as above; Accelerate reads row-major A (lda = rsa), B (ldb = n) and writes C (ldc = rsc).
-        unsafe { accelerate::cblas_sgemm(101, 111, 111, m as i32, n as i32, k as i32, 1.0, a.as_ptr(), rsa as i32, b.as_ptr(), n as i32, 1.0, c.as_mut_ptr(), rsc as i32) };
+        unsafe {
+            accelerate::cblas_sgemm(
+                101,
+                111,
+                111,
+                m as i32,
+                n as i32,
+                k as i32,
+                1.0,
+                a.as_ptr(),
+                rsa as i32,
+                b.as_ptr(),
+                n as i32,
+                1.0,
+                c.as_mut_ptr(),
+                rsc as i32,
+            )
+        };
         return;
     }
     // SAFETY: the bounds above cover every element the strides address.
     unsafe {
         matrixmultiply::sgemm(
-            m, k, n, 1.0, a.as_ptr(), rsa as isize, 1, b.as_ptr(), n as isize, 1, 1.0, c.as_mut_ptr(), rsc as isize, 1,
+            m,
+            k,
+            n,
+            1.0,
+            a.as_ptr(),
+            rsa as isize,
+            1,
+            b.as_ptr(),
+            n as isize,
+            1,
+            1.0,
+            c.as_mut_ptr(),
+            rsc as isize,
+            1,
         );
     }
 }
@@ -63,8 +114,20 @@ mod accelerate {
     unsafe extern "C" {
         #[allow(clippy::too_many_arguments)]
         pub fn cblas_sgemm(
-            order: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, alpha: f32, a: *const f32, lda: i32, b: *const f32, ldb: i32,
-            beta: f32, c: *mut f32, ldc: i32,
+            order: i32,
+            ta: i32,
+            tb: i32,
+            m: i32,
+            n: i32,
+            k: i32,
+            alpha: f32,
+            a: *const f32,
+            lda: i32,
+            b: *const f32,
+            ldb: i32,
+            beta: f32,
+            c: *mut f32,
+            ldc: i32,
         );
     }
 }
@@ -125,7 +188,13 @@ impl<'a> CausalConv<'a> {
     }
 
     pub(crate) fn strided(conv: Conv<'a>, st: usize, sf: usize) -> Self {
-        Self { conv, st, sf, history: VecDeque::new(), pending: 0 }
+        Self {
+            conv,
+            st,
+            sf,
+            history: VecDeque::new(),
+            pending: 0,
+        }
     }
 
     pub(crate) fn reset(&mut self) {
@@ -158,8 +227,15 @@ impl<'a> CausalConv<'a> {
                 for kf in 0..c.kf {
                     // Output rows f read input row g = f*sf + kf - pad_l, kept inside [0, F).
                     let off = kf as isize - pad_l as isize;
-                    let f_lo = if off < 0 { ((-off) as usize).div_ceil(self.sf) } else { 0 };
-                    let f_hi = fout.min(((x.f as isize - off + self.sf as isize - 1) / self.sf as isize).max(0) as usize);
+                    let f_lo = if off < 0 {
+                        ((-off) as usize).div_ceil(self.sf)
+                    } else {
+                        0
+                    };
+                    let f_hi = fout.min(
+                        ((x.f as isize - off + self.sf as isize - 1) / self.sf as isize).max(0)
+                            as usize,
+                    );
                     if f_lo >= f_hi {
                         continue;
                     }
@@ -196,7 +272,13 @@ pub struct ConvTranspose<'a> {
 
 impl<'a> ConvTranspose<'a> {
     fn new(conv: Conv<'a>, st: usize, sf: usize) -> Self {
-        Self { conv, st, sf, history: VecDeque::new(), flip: true }
+        Self {
+            conv,
+            st,
+            sf,
+            history: VecDeque::new(),
+            flip: true,
+        }
     }
 
     fn reset(&mut self) {
@@ -232,7 +314,11 @@ impl<'a> ConvTranspose<'a> {
                         if g_lo >= g_hi {
                             continue;
                         }
-                        let (tt, ff) = if self.flip { (c.kt - 1 - kt, c.kf - 1 - kf) } else { (kt, kf) };
+                        let (tt, ff) = if self.flip {
+                            (c.kt - 1 - kt, c.kf - 1 - kf)
+                        } else {
+                            (kt, kf)
+                        };
                         let f0 = g_lo * self.sf + kf - 1;
                         gemm_acc(
                             g_hi - g_lo,
@@ -258,7 +344,16 @@ pub(crate) fn pointwise(conv: &Conv, frames: &[Frame]) -> Vec<Frame> {
         .iter()
         .map(|x| {
             let mut y = bias_frame(x.f, &conv.b);
-            gemm_acc(x.f, conv.cin, conv.cout, &x.v, conv.cin, conv.tap(0, 0), &mut y.v, conv.cout);
+            gemm_acc(
+                x.f,
+                conv.cin,
+                conv.cout,
+                &x.v,
+                conv.cin,
+                conv.tap(0, 0),
+                &mut y.v,
+                conv.cout,
+            );
             y
         })
         .collect()
@@ -321,7 +416,11 @@ impl<'a> UpBlock<'a> {
             Some(c) => pointwise(c, x),
             None => x.to_vec(),
         };
-        let sc = if (self.st, self.sf) != (1, 1) { upsample(&sc, self.st, self.sf) } else { sc };
+        let sc = if (self.st, self.sf) != (1, 1) {
+            upsample(&sc, self.st, self.sf)
+        } else {
+            sc
+        };
         add(&mut y, &sc);
         y
     }
@@ -362,11 +461,15 @@ impl<'a> Decoder<'a> {
             let name = format!("decoder_{i}");
             let up_name = s
                 .names()
-                .find(|n| n.starts_with(&format!("{d}/{name}/conv2dtranspose_")) && n.ends_with("/conv/kernel"))
+                .find(|n| {
+                    n.starts_with(&format!("{d}/{name}/conv2dtranspose_"))
+                        && n.ends_with("/conv/kernel")
+                })
                 .cloned()
                 .ok_or_else(|| anyhow::anyhow!("missing transposed conv of {name}"))?;
             let up = Conv::load(s, up_name.trim_end_matches("/kernel"))?;
-            let shortcut = if s.contains(&format!("{d}/{name}/shortcut_layer/conv1x1/conv/kernel")) {
+            let shortcut = if s.contains(&format!("{d}/{name}/shortcut_layer/conv1x1/conv/kernel"))
+            {
                 Some(conv(&format!("{name}/shortcut_layer/conv1x1"))?)
             } else {
                 None
@@ -393,7 +496,9 @@ impl<'a> Decoder<'a> {
             b2: conv("input_layer/shortcut_layer/conv1x1_b2")?,
             input_unit: UpBlock {
                 up: None,
-                conv_a: Some(CausalConv::new(conv("input_layers_residual_unit/conv2d_3x3_a")?)),
+                conv_a: Some(CausalConv::new(conv(
+                    "input_layers_residual_unit/conv2d_3x3_a",
+                )?)),
                 conv: CausalConv::new(conv("input_layers_residual_unit/conv2d_3x3")?),
                 shortcut: None,
                 st: 1,
@@ -434,7 +539,9 @@ impl<'a> Decoder<'a> {
     }
 
     pub fn set_flip(&mut self, flip: bool) {
-        for b in std::iter::once(&mut self.block0).chain(self.groups.iter_mut().flat_map(|g| g.blocks.iter_mut())) {
+        for b in std::iter::once(&mut self.block0)
+            .chain(self.groups.iter_mut().flat_map(|g| g.blocks.iter_mut()))
+        {
             if let Some(u) = &mut b.up {
                 u.flip = flip;
             }
@@ -455,7 +562,11 @@ impl<'a> Decoder<'a> {
     }
 
     /// Spectrogram frames (4 per code frame), `[480 bins][4]`, before the inverse STFT.
-    pub fn spectrogram(&mut self, codes: &[i32], mut trace: impl FnMut(&str, &[Frame])) -> Vec<Frame> {
+    pub fn spectrogram(
+        &mut self,
+        codes: &[i32],
+        mut trace: impl FnMut(&str, &[Frame]),
+    ) -> Vec<Frame> {
         let e = self.embed(codes);
         let x = vec![Frame { f: 1, c: 256, v: e }];
         trace("embed", &x);
@@ -465,7 +576,11 @@ impl<'a> Decoder<'a> {
         add(&mut h, &sc);
         trace("dec1", &h);
         // Reshape [1, 2560] -> [5, 512].
-        let h = vec![Frame { f: 5, c: 512, v: h[0].v.clone() }];
+        let h = vec![Frame {
+            f: 5,
+            c: 512,
+            v: h[0].v.clone(),
+        }];
         let h = self.input_unit.step(&h);
         trace("dec3", &h);
         let h = self.block0.step(&h);
@@ -488,7 +603,11 @@ impl<'a> Decoder<'a> {
             group.out_conv.step(&elu(&part))
         };
         let [g0, g1] = &mut self.groups;
-        let silent = |like: &[Frame]| like.iter().map(|f| Frame::zeros(f.f, f.c)).collect::<Vec<_>>();
+        let silent = |like: &[Frame]| {
+            like.iter()
+                .map(|f| Frame::zeros(f.f, f.c))
+                .collect::<Vec<_>>()
+        };
         let halves = match self.half {
             Some(0) => {
                 let a = run(0, g0);
@@ -560,16 +679,26 @@ const HOP: usize = 480;
 
 impl Istft {
     fn new() -> Self {
-        let hann: Vec<f64> =
-            (0..N_FFT).map(|n| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * n as f64 / N_FFT as f64).cos()).collect();
+        let hann: Vec<f64> = (0..N_FFT)
+            .map(|n| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * n as f64 / N_FFT as f64).cos())
+            .collect();
         let window = (0..N_FFT)
             .map(|n| {
                 let denom = hann[n] * hann[n] + hann[(n + HOP) % N_FFT] * hann[(n + HOP) % N_FFT];
-                if denom == 0.0 { 0.0 } else { (hann[n] / denom) as f32 }
+                if denom == 0.0 {
+                    0.0
+                } else {
+                    (hann[n] / denom) as f32
+                }
             })
             .collect();
         let fft = rustfft::FftPlanner::new().plan_fft_inverse(N_FFT);
-        Self { window, fft, tail: [vec![0.0; HOP], vec![0.0; HOP]], channels: [true, true] }
+        Self {
+            window,
+            fft,
+            tail: [vec![0.0; HOP], vec![0.0; HOP]],
+            channels: [true, true],
+        }
     }
 
     /// One spectrogram frame in, 480 interleaved stereo samples out.

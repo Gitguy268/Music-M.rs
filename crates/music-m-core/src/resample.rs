@@ -27,7 +27,11 @@ fn half_window() -> Vec<f64> {
     (0..=n)
         .map(|i| {
             let t = ROLLOFF * (i as f64 * NUM_ZEROS as f64 / n as f64);
-            let sinc = if t == 0.0 { 1.0 } else { (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t) };
+            let sinc = if t == 0.0 {
+                1.0
+            } else {
+                (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t)
+            };
             let k = (n + i) as f64;
             let r = 2.0 * k / (m - 1.0) - 1.0;
             let taper = bessel_i0(BETA * (1.0 - r * r).max(0.0).sqrt()) / i0b;

@@ -18,3 +18,6 @@ serde_json.workspace = true
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
+
+[lints]
+workspace = true

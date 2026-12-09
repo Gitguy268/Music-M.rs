@@ -97,7 +97,11 @@ pub struct Sampler {
 impl Sampler {
     /// Upstream seeds stream `i` of a batch with `key(42 + i)`.
     pub fn new(seed: u64, top_k: usize, temperature: f32) -> Self {
-        Self { key: key(seed), top_k, temperature }
+        Self {
+            key: key(seed),
+            top_k,
+            temperature,
+        }
     }
 
     /// The noise for codebook `rvq`'s window, then advances the key.
@@ -137,12 +141,26 @@ mod gumbel_tests {
     fn gumbel_matches_mlx() {
         // mx.random.gumbel(shape, key=mx.random.key(42)), even and odd sizes.
         let g = gumbel(key(42), 12294);
-        let want = [(0, -0.783_513_8), (1, 0.546_102), (6147, -0.940_044_4), (6148, 1.202_366_4), (12293, -0.777_513_6)];
+        let want = [
+            (0, -0.783_513_8),
+            (1, 0.546_102),
+            (6147, -0.940_044_4),
+            (6148, 1.202_366_4),
+            (12293, -0.777_513_6),
+        ];
         for (i, w) in want {
             assert!((g[i] - w).abs() < 1e-5, "{i}: {} vs {w}", g[i]);
         }
         let g = gumbel(key(42), 7);
-        let want = [0.982_813_5, 0.670_353_8, -0.283_119_9, 0.064_006_45, 1.307_116_3, -0.227_772_25, -1.166_016_7];
+        let want = [
+            0.982_813_5,
+            0.670_353_8,
+            -0.283_119_9,
+            0.064_006_45,
+            1.307_116_3,
+            -0.227_772_25,
+            -1.166_016_7,
+        ];
         for (a, b) in g.iter().zip(want) {
             assert!((a - b).abs() < 1e-5);
         }

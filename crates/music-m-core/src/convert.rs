@@ -56,14 +56,26 @@ impl Recipe {
         let default = Format::parse(parts.next().unwrap_or("f16").trim())?;
         let mut overrides = Vec::new();
         for p in parts {
-            let (k, v) = p.split_once('=').with_context(|| format!("bad recipe part {p}"))?;
+            let (k, v) = p
+                .split_once('=')
+                .with_context(|| format!("bad recipe part {p}"))?;
             overrides.push((k.trim().to_string(), Format::parse(v.trim())?));
         }
-        Ok(Self { spec: spec.into(), default, overrides, importance: None })
+        Ok(Self {
+            spec: spec.into(),
+            default,
+            overrides,
+            importance: None,
+        })
     }
 
     pub fn single(f: Format) -> Self {
-        Self { spec: f.name().into(), default: f, overrides: Vec::new(), importance: None }
+        Self {
+            spec: f.name().into(),
+            default: f,
+            overrides: Vec::new(),
+            importance: None,
+        }
     }
 
     pub fn format_for(&self, name: &str) -> Format {
@@ -99,12 +111,22 @@ impl safetensors::View for &Out {
 }
 
 fn f32s(name: &str, shape: Vec<usize>, v: &[f32]) -> Out {
-    Out { name: name.into(), dtype: Dtype::F32, shape, data: bytemuck::cast_slice(v).to_vec() }
+    Out {
+        name: name.into(),
+        dtype: Dtype::F32,
+        shape,
+        data: bytemuck::cast_slice(v).to_vec(),
+    }
 }
 
 fn f16s(name: &str, shape: Vec<usize>, v: &[f32]) -> Out {
     let h: Vec<f16> = v.iter().map(|&x| f16::from_f32(x)).collect();
-    Out { name: name.into(), dtype: Dtype::F16, shape, data: bytemuck::cast_slice(&h).to_vec() }
+    Out {
+        name: name.into(),
+        dtype: Dtype::F16,
+        shape,
+        data: bytemuck::cast_slice(&h).to_vec(),
+    }
 }
 
 /// Quantizes one block of 32 to q8: `w ≈ (q / 127) * s`.
@@ -126,7 +148,9 @@ pub fn q8_block(w: &[f32]) -> (f16, [i8; BLOCK]) {
 /// scale by least squares (weighted by `imp`, per-column importance, when
 /// given) and keeps the one with the least weighted squared error.
 pub fn q4_block_weighted(w: &[f32], imp: Option<&[f32]>) -> (f16, [u8; BLOCK]) {
-    let m = w.iter().fold(0.0f32, |m, &x| if x.abs() > m.abs() { x } else { m });
+    let m = w
+        .iter()
+        .fold(0.0f32, |m, &x| if x.abs() > m.abs() { x } else { m });
     let mut best = (f32::INFINITY, f16::ZERO, [8u8; BLOCK]);
     if m == 0.0 {
         return (f16::ZERO, best.2);
@@ -196,26 +220,55 @@ pub fn matrix(name: &str, rows: usize, cols: usize, w: &[f32], recipe: &Recipe) 
         Format::F16 => vec![f16s(name, vec![rows, cols], w)],
         Format::Q8 => {
             let blocks: Vec<(f16, [i8; BLOCK])> = w.par_chunks(BLOCK).map(q8_block).collect();
-            let q: Vec<u8> = blocks.iter().flat_map(|(_, q)| q.iter().map(|&v| v as u8)).collect();
+            let q: Vec<u8> = blocks
+                .iter()
+                .flat_map(|(_, q)| q.iter().map(|&v| v as u8))
+                .collect();
             let s: Vec<f16> = blocks.iter().map(|(s, _)| *s).collect();
             vec![
-                Out { name: format!("{name}.q8"), dtype: Dtype::I8, shape: vec![rows, cols], data: q },
-                Out { name: format!("{name}.s"), dtype: Dtype::F16, shape: vec![rows, cols / BLOCK], data: bytemuck::cast_slice(&s).to_vec() },
+                Out {
+                    name: format!("{name}.q8"),
+                    dtype: Dtype::I8,
+                    shape: vec![rows, cols],
+                    data: q,
+                },
+                Out {
+                    name: format!("{name}.s"),
+                    dtype: Dtype::F16,
+                    shape: vec![rows, cols / BLOCK],
+                    data: bytemuck::cast_slice(&s).to_vec(),
+                },
             ]
         }
         Format::Q4 => {
-            let imp = recipe.importance.as_ref().and_then(|m| m.get(name)).filter(|v| v.len() == cols);
+            let imp = recipe
+                .importance
+                .as_ref()
+                .and_then(|m| m.get(name))
+                .filter(|v| v.len() == cols);
             let nb = cols / BLOCK;
             let blocks: Vec<(f16, [u8; BLOCK])> = w
                 .par_chunks(BLOCK)
                 .enumerate()
-                .map(|(i, b)| q4_block_weighted(b, imp.map(|v| &v[(i % nb) * BLOCK..(i % nb + 1) * BLOCK])))
+                .map(|(i, b)| {
+                    q4_block_weighted(b, imp.map(|v| &v[(i % nb) * BLOCK..(i % nb + 1) * BLOCK]))
+                })
                 .collect();
             let q: Vec<u8> = blocks.iter().flat_map(|(_, n)| pack_q4(n)).collect();
             let s: Vec<f16> = blocks.iter().map(|(s, _)| *s).collect();
             vec![
-                Out { name: format!("{name}.q4"), dtype: Dtype::U8, shape: vec![rows, cols / 2], data: q },
-                Out { name: format!("{name}.s"), dtype: Dtype::F16, shape: vec![rows, cols / BLOCK], data: bytemuck::cast_slice(&s).to_vec() },
+                Out {
+                    name: format!("{name}.q4"),
+                    dtype: Dtype::U8,
+                    shape: vec![rows, cols / 2],
+                    data: q,
+                },
+                Out {
+                    name: format!("{name}.s"),
+                    dtype: Dtype::F16,
+                    shape: vec![rows, cols / BLOCK],
+                    data: bytemuck::cast_slice(&s).to_vec(),
+                },
             ]
         }
     }
@@ -239,17 +292,48 @@ struct Src<'a> {
 
 impl Src<'_> {
     fn get(&self, name: &str) -> Result<Cow<'_, [f32]>> {
-        self.s.f32(&format!("{}{name}", self.prefix)).with_context(|| format!("missing {name}"))
+        self.s
+            .f32(&format!("{}{name}", self.prefix))
+            .with_context(|| format!("missing {name}"))
     }
 }
 
-fn attention(src: &Src, p: &str, out: &str, d: Dims, sinks: bool, cross: bool, fmt: &Recipe, emit: &mut dyn FnMut(Out) -> Result<()>) -> Result<()> {
+fn attention(
+    src: &Src,
+    p: &str,
+    out: &str,
+    d: Dims,
+    sinks: bool,
+    cross: bool,
+    fmt: &Recipe,
+    emit: &mut dyn FnMut(Out) -> Result<()>,
+) -> Result<()> {
     let width = d.heads * d.head_dim;
-    emit(f32s(&format!("{out}.pre"), vec![d.model], &src.get(&format!("{p}pre_norm/scale"))?))?;
-    emit(f32s(&format!("{out}.post"), vec![d.model], &src.get(&format!("{p}post_norm/scale"))?))?;
-    let q = transpose(&src.get(&format!("{p}attention/query_projection/kernel"))?, d.model, width);
-    let k = transpose(&src.get(&format!("{p}attention/key_projection/kernel"))?, d.model, width);
-    let v = transpose(&src.get(&format!("{p}attention/value_projection/kernel"))?, d.model, width);
+    emit(f32s(
+        &format!("{out}.pre"),
+        vec![d.model],
+        &src.get(&format!("{p}pre_norm/scale"))?,
+    ))?;
+    emit(f32s(
+        &format!("{out}.post"),
+        vec![d.model],
+        &src.get(&format!("{p}post_norm/scale"))?,
+    ))?;
+    let q = transpose(
+        &src.get(&format!("{p}attention/query_projection/kernel"))?,
+        d.model,
+        width,
+    );
+    let k = transpose(
+        &src.get(&format!("{p}attention/key_projection/kernel"))?,
+        d.model,
+        width,
+    );
+    let v = transpose(
+        &src.get(&format!("{p}attention/value_projection/kernel"))?,
+        d.model,
+        width,
+    );
     let mats = if cross {
         let mut kv = k;
         kv.extend_from_slice(&v);
@@ -266,35 +350,106 @@ fn attention(src: &Src, p: &str, out: &str, d: Dims, sinks: bool, cross: bool, f
         emit(m)?;
     }
     // The output projection kernel is already [out][in].
-    for m in matrix(&format!("{out}.o"), d.model, width, &src.get(&format!("{p}output_projection/kernel"))?, fmt) {
+    for m in matrix(
+        &format!("{out}.o"),
+        d.model,
+        width,
+        &src.get(&format!("{p}output_projection/kernel"))?,
+        fmt,
+    ) {
         emit(m)?;
     }
     if sinks {
-        emit(f32s(&format!("{out}.sink"), vec![d.heads], &src.get(&format!("{p}attention/sink_scalars"))?))?;
+        emit(f32s(
+            &format!("{out}.sink"),
+            vec![d.heads],
+            &src.get(&format!("{p}attention/sink_scalars"))?,
+        ))?;
     }
     Ok(())
 }
 
-fn ffn(src: &Src, p: &str, out: &str, d: Dims, fmt: &Recipe, emit: &mut dyn FnMut(Out) -> Result<()>) -> Result<()> {
-    emit(f32s(&format!("{out}.pre"), vec![d.model], &src.get(&format!("{p}pre_norm/scale"))?))?;
-    emit(f32s(&format!("{out}.post"), vec![d.model], &src.get(&format!("{p}post_norm/scale"))?))?;
-    let w1 = transpose(&src.get(&format!("{p}ffn_layer1/kernel"))?, d.model, d.hidden);
-    let w2 = transpose(&src.get(&format!("{p}ffn_layer2/kernel"))?, d.hidden, d.model);
-    for m in matrix(&format!("{out}.w1"), d.hidden, d.model, &w1, fmt).into_iter().chain(matrix(&format!("{out}.w2"), d.model, d.hidden, &w2, fmt)) {
+fn ffn(
+    src: &Src,
+    p: &str,
+    out: &str,
+    d: Dims,
+    fmt: &Recipe,
+    emit: &mut dyn FnMut(Out) -> Result<()>,
+) -> Result<()> {
+    emit(f32s(
+        &format!("{out}.pre"),
+        vec![d.model],
+        &src.get(&format!("{p}pre_norm/scale"))?,
+    ))?;
+    emit(f32s(
+        &format!("{out}.post"),
+        vec![d.model],
+        &src.get(&format!("{p}post_norm/scale"))?,
+    ))?;
+    let w1 = transpose(
+        &src.get(&format!("{p}ffn_layer1/kernel"))?,
+        d.model,
+        d.hidden,
+    );
+    let w2 = transpose(
+        &src.get(&format!("{p}ffn_layer2/kernel"))?,
+        d.hidden,
+        d.model,
+    );
+    for m in matrix(&format!("{out}.w1"), d.hidden, d.model, &w1, fmt)
+        .into_iter()
+        .chain(matrix(&format!("{out}.w2"), d.model, d.hidden, &w2, fmt))
+    {
         emit(m)?;
     }
-    emit(f32s(&format!("{out}.b1"), vec![d.hidden], &src.get(&format!("{p}ffn_layer1/bias"))?))?;
-    emit(f32s(&format!("{out}.b2"), vec![d.model], &src.get(&format!("{p}ffn_layer2/bias"))?))?;
+    emit(f32s(
+        &format!("{out}.b1"),
+        vec![d.hidden],
+        &src.get(&format!("{p}ffn_layer1/bias"))?,
+    ))?;
+    emit(f32s(
+        &format!("{out}.b2"),
+        vec![d.model],
+        &src.get(&format!("{p}ffn_layer2/bias"))?,
+    ))?;
     Ok(())
 }
 
-fn stack(src: &Src, p: &str, out: &str, d: Dims, sinks: bool, cross: bool, fmt: &Recipe, emit: &mut dyn FnMut(Out) -> Result<()>) -> Result<()> {
+fn stack(
+    src: &Src,
+    p: &str,
+    out: &str,
+    d: Dims,
+    sinks: bool,
+    cross: bool,
+    fmt: &Recipe,
+    emit: &mut dyn FnMut(Out) -> Result<()>,
+) -> Result<()> {
     for i in 0..d.layers {
         let lp = format!("{p}x_layers_{i}/");
         let lo = format!("{out}.{i}");
-        attention(src, &format!("{lp}self_attention/"), &format!("{lo}.sa"), d, sinks, false, fmt, emit)?;
+        attention(
+            src,
+            &format!("{lp}self_attention/"),
+            &format!("{lo}.sa"),
+            d,
+            sinks,
+            false,
+            fmt,
+            emit,
+        )?;
         if cross {
-            attention(src, &format!("{lp}cross_attention/"), &format!("{lo}.ca"), d, sinks, true, fmt, emit)?;
+            attention(
+                src,
+                &format!("{lp}cross_attention/"),
+                &format!("{lo}.ca"),
+                d,
+                sinks,
+                true,
+                fmt,
+                emit,
+            )?;
         }
         ffn(src, &format!("{lp}ffn/"), &format!("{lo}.ff"), d, fmt, emit)?;
     }
@@ -302,64 +457,162 @@ fn stack(src: &Src, p: &str, out: &str, d: Dims, sinks: bool, cross: bool, fmt: 
 }
 
 /// Emits every transformer tensor of the Music-M.rs format.
-pub fn convert_llm(s: &Store, prefix: &str, fmt: &Recipe, emit: &mut dyn FnMut(Out) -> Result<()>) -> Result<()> {
-    let src = Src { s, prefix: prefix.into() };
+pub fn convert_llm(
+    s: &Store,
+    prefix: &str,
+    fmt: &Recipe,
+    emit: &mut dyn FnMut(Out) -> Result<()>,
+) -> Result<()> {
+    let src = Src {
+        s,
+        prefix: prefix.into(),
+    };
     let e = "encoder/body/";
     let d = "decoder/";
     // Conditioning tables stay f16 in every format (gathered on the CPU).
-    let style = src.get(&format!("{e}layers_1/branched_mulan_embedder/mulan_embedder/mulan_dequantizer/embedding"))?;
-    emit(f16s("cond.style", vec![style.len() / config::STYLE_EMBED, config::STYLE_EMBED], &style))?;
+    let style = src.get(&format!(
+        "{e}layers_1/branched_mulan_embedder/mulan_embedder/mulan_dequantizer/embedding"
+    ))?;
+    emit(f16s(
+        "cond.style",
+        vec![style.len() / config::STYLE_EMBED, config::STYLE_EMBED],
+        &style,
+    ))?;
     let dense = transpose(
-        &src.get(&format!("{e}layers_1/branched_mulan_embedder/mulan_embedder/depth_input_adapter/kernel"))?,
+        &src.get(&format!(
+            "{e}layers_1/branched_mulan_embedder/mulan_embedder/depth_input_adapter/kernel"
+        ))?,
         config::STYLE_EMBED,
         ENCODER.model,
     );
-    emit(f16s("cond.style_dense", vec![ENCODER.model, config::STYLE_EMBED], &dense))?;
-    let regular = src.get(&format!("{e}layers_1/branched_regular_embedder/regular_embedder/embedding"))?;
-    emit(f16s("cond.regular", vec![regular.len() / ENCODER.model, ENCODER.model], &regular))?;
+    emit(f16s(
+        "cond.style_dense",
+        vec![ENCODER.model, config::STYLE_EMBED],
+        &dense,
+    ))?;
+    let regular = src.get(&format!(
+        "{e}layers_1/branched_regular_embedder/regular_embedder/embedding"
+    ))?;
+    emit(f16s(
+        "cond.regular",
+        vec![regular.len() / ENCODER.model, ENCODER.model],
+        &regular,
+    ))?;
 
-    stack(&src, &format!("{e}transformer/"), "enc", ENCODER, true, false, fmt, emit)?;
-    emit(f32s("enc.ln.scale", vec![ENCODER.model], &src.get(&format!("{e}encoder_ln/scale"))?))?;
-    emit(f32s("enc.ln.bias", vec![ENCODER.model], &src.get(&format!("{e}encoder_ln/bias"))?))?;
+    stack(
+        &src,
+        &format!("{e}transformer/"),
+        "enc",
+        ENCODER,
+        true,
+        false,
+        fmt,
+        emit,
+    )?;
+    emit(f32s(
+        "enc.ln.scale",
+        vec![ENCODER.model],
+        &src.get(&format!("{e}encoder_ln/scale"))?,
+    ))?;
+    emit(f32s(
+        "enc.ln.bias",
+        vec![ENCODER.model],
+        &src.get(&format!("{e}encoder_ln/bias"))?,
+    ))?;
 
     let embed = src.get(&format!("{d}decoder_embedding/embedding/embedding"))?;
     ensure!(embed.len() == config::VOCAB * TEMPORAL.model);
     for m in matrix("embed", config::VOCAB, TEMPORAL.model, &embed, fmt) {
         emit(m)?;
     }
-    stack(&src, &format!("{d}temporal_body/transformer/"), "tmp", TEMPORAL, true, true, fmt, emit)?;
+    stack(
+        &src,
+        &format!("{d}temporal_body/transformer/"),
+        "tmp",
+        TEMPORAL,
+        true,
+        true,
+        fmt,
+        emit,
+    )?;
 
-    let adapter = transpose(&src.get(&format!("{d}depth_body/depth_input_adapter/kernel"))?, TEMPORAL.model, DEPTH.model);
+    let adapter = transpose(
+        &src.get(&format!("{d}depth_body/depth_input_adapter/kernel"))?,
+        TEMPORAL.model,
+        DEPTH.model,
+    );
     for m in matrix("dep.adapter", DEPTH.model, TEMPORAL.model, &adapter, fmt) {
         emit(m)?;
     }
-    stack(&src, &format!("{d}depth_body/transformer/"), "dep", DEPTH, false, false, fmt, emit)?;
-    emit(f32s("dep.ln.scale", vec![DEPTH.model], &src.get(&format!("{d}depth_body/final_ln/scale"))?))?;
-    emit(f32s("dep.ln.bias", vec![DEPTH.model], &src.get(&format!("{d}depth_body/final_ln/bias"))?))?;
-    let logits = transpose(&src.get(&format!("{d}depth_body/to_logits/kernel"))?, DEPTH.model, config::VOCAB);
+    stack(
+        &src,
+        &format!("{d}depth_body/transformer/"),
+        "dep",
+        DEPTH,
+        false,
+        false,
+        fmt,
+        emit,
+    )?;
+    emit(f32s(
+        "dep.ln.scale",
+        vec![DEPTH.model],
+        &src.get(&format!("{d}depth_body/final_ln/scale"))?,
+    ))?;
+    emit(f32s(
+        "dep.ln.bias",
+        vec![DEPTH.model],
+        &src.get(&format!("{d}depth_body/final_ln/bias"))?,
+    ))?;
+    let logits = transpose(
+        &src.get(&format!("{d}depth_body/to_logits/kernel"))?,
+        DEPTH.model,
+        config::VOCAB,
+    );
     for m in matrix("dep.logits", config::VOCAB, DEPTH.model, &logits, fmt) {
         emit(m)?;
     }
-    emit(f32s("dep.logits_bias", vec![config::VOCAB], &src.get(&format!("{d}depth_body/to_logits/bias"))?))?;
+    emit(f32s(
+        "dep.logits_bias",
+        vec![config::VOCAB],
+        &src.get(&format!("{d}depth_body/to_logits/bias"))?,
+    ))?;
     Ok(())
 }
 
 /// Emits the SpectroStream codec (decoder, encoder, first `levels` RVQ
 /// codebooks) with Google's names minus `params/`, in f32 or f16.
-pub fn convert_codec(decoder: &Store, encoder: &Store, levels: usize, half: bool, emit: &mut dyn FnMut(Out) -> Result<()>) -> Result<()> {
+pub fn convert_codec(
+    decoder: &Store,
+    encoder: &Store,
+    levels: usize,
+    half: bool,
+    emit: &mut dyn FnMut(Out) -> Result<()>,
+) -> Result<()> {
     for (store, part) in [(decoder, "decoder/"), (encoder, "encoder/")] {
-        let mut names: Vec<&String> = store.names().filter(|n| n.starts_with(&format!("params/{part}"))).collect();
+        let mut names: Vec<&String> = store
+            .names()
+            .filter(|n| n.starts_with(&format!("params/{part}")))
+            .collect();
         names.sort();
         for n in names {
             let v = store.f32(n)?;
             let shape = store.shape(n)?.to_vec();
             let name = n.trim_start_matches("params/");
-            emit(if half && name.ends_with("/kernel") { f16s(name, shape, &v) } else { f32s(name, shape, &v) })?;
+            emit(if half && name.ends_with("/kernel") {
+                f16s(name, shape, &v)
+            } else {
+                f32s(name, shape, &v)
+            })?;
         }
     }
     let rvq = decoder.f32("params/quantizer/embedding")?;
     let per = 1024 * 256;
-    emit(f32s("quantizer/embedding", vec![levels, 1024, 256], &rvq[..levels * per]))?;
+    emit(f32s(
+        "quantizer/embedding",
+        vec![levels, 1024, 256],
+        &rvq[..levels * per],
+    ))?;
     Ok(())
 }
 
@@ -377,7 +630,15 @@ pub struct ShardWriter<'p> {
 
 impl<'p> ShardWriter<'p> {
     pub fn new(dir: &'p Path, stem: &str, max_bytes: usize, meta: HashMap<String, String>) -> Self {
-        Self { dir, stem: stem.into(), max_bytes, pending: Vec::new(), pending_bytes: 0, written: Vec::new(), meta }
+        Self {
+            dir,
+            stem: stem.into(),
+            max_bytes,
+            pending: Vec::new(),
+            pending_bytes: 0,
+            written: Vec::new(),
+            meta,
+        }
     }
 
     pub fn push(&mut self, t: Out) -> Result<()> {
@@ -392,7 +653,11 @@ impl<'p> ShardWriter<'p> {
     fn flush(&mut self) -> Result<()> {
         let tmp = format!("{}.part{}.safetensors", self.stem, self.written.len());
         let names = self.pending.iter().map(|t| t.name.clone()).collect();
-        safetensors::serialize_to_file(self.pending.iter().map(|t| (t.name.clone(), t)), Some(self.meta.clone()), &self.dir.join(&tmp))?;
+        safetensors::serialize_to_file(
+            self.pending.iter().map(|t| (t.name.clone(), t)),
+            Some(self.meta.clone()),
+            &self.dir.join(&tmp),
+        )?;
         self.written.push((tmp, names));
         self.pending.clear();
         self.pending_bytes = 0;
@@ -409,7 +674,11 @@ impl<'p> ShardWriter<'p> {
         let mut map = serde_json::Map::new();
         let mut files = Vec::new();
         for (i, (tmp, names)) in self.written.iter().enumerate() {
-            let fname = if n == 1 { format!("{}.safetensors", self.stem) } else { format!("{}-{:05}-of-{:05}.safetensors", self.stem, i + 1, n) };
+            let fname = if n == 1 {
+                format!("{}.safetensors", self.stem)
+            } else {
+                format!("{}-{:05}-of-{:05}.safetensors", self.stem, i + 1, n)
+            };
             std::fs::rename(self.dir.join(tmp), self.dir.join(&fname))?;
             for t in names {
                 map.insert(t.clone(), serde_json::Value::String(fname.clone()));
@@ -418,8 +687,66 @@ impl<'p> ShardWriter<'p> {
         }
         if n > 1 {
             let index = serde_json::json!({ "metadata": self.meta, "weight_map": map });
-            std::fs::write(self.dir.join(format!("{}.safetensors.index.json", self.stem)), serde_json::to_string_pretty(&index)?)?;
+            std::fs::write(
+                self.dir
+                    .join(format!("{}.safetensors.index.json", self.stem)),
+                serde_json::to_string_pretty(&index)?,
+            )?;
         }
         Ok(files)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(seed: u32) -> Vec<f32> {
+        let mut x = seed;
+        (0..BLOCK)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            })
+            .collect()
+    }
+
+    #[test]
+    fn q4_layout_matches_the_gpu_unpacking() {
+        let n: [u8; BLOCK] = std::array::from_fn(|i| (i % 16) as u8);
+        let p = pack_q4(&n);
+        // Word k: low nibbles hold 8k..8k+3, high nibbles 8k+4..8k+7.
+        for k in 0..4 {
+            let w = u32::from_le_bytes([p[4 * k], p[4 * k + 1], p[4 * k + 2], p[4 * k + 3]]);
+            for j in 0..4 {
+                assert_eq!((w >> (8 * j)) & 0xf, n[8 * k + j] as u32);
+                assert_eq!((w >> (8 * j + 4)) & 0xf, n[8 * k + 4 + j] as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn quantized_blocks_stay_close() {
+        for seed in 0..50 {
+            let w = block(seed);
+            let amax = w.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            let (s, q) = q8_block(&w);
+            for (x, q) in w.iter().zip(q) {
+                assert!((x - q as f32 / 127.0 * s.to_f32()).abs() <= amax / 127.0 + 1e-3);
+            }
+            let (s, n) = q4_block(&w);
+            for (x, n) in w.iter().zip(n) {
+                assert!((x - (n as f32 - 8.0) * s.to_f32()).abs() <= amax / 7.0 + 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn recipe_picks_the_longest_prefix() {
+        let r = Recipe::parse("q4,dep=q8,dep.logits=f16").unwrap();
+        assert_eq!(r.format_for("enc.0.sa.qkv"), Format::Q4);
+        assert_eq!(r.format_for("dep.3.ff.w1"), Format::Q8);
+        assert_eq!(r.format_for("dep.logits"), Format::F16);
+        assert!(Recipe::parse("q4,dep").is_err());
     }
 }

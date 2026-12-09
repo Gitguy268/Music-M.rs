@@ -37,18 +37,27 @@ pub fn weight_files(dir: &Path) -> Result<Vec<PathBuf>> {
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v["files"].as_array().cloned())
     {
-        return Ok(files.iter().filter_map(|f| f.as_str()).map(|f| dir.join(f)).collect());
+        return Ok(files
+            .iter()
+            .filter_map(|f| f.as_str())
+            .map(|f| dir.join(f))
+            .collect());
     }
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .with_context(|| format!("read {}", dir.display()))?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
-            p.extension().is_some_and(|x| x == "safetensors") && !p.file_name().unwrap().to_string_lossy().starts_with("._")
+            p.extension().is_some_and(|x| x == "safetensors")
+                && !p.file_name().unwrap().to_string_lossy().starts_with("._")
         })
         .collect();
     files.sort();
-    anyhow::ensure!(!files.is_empty(), "no .safetensors files in {}", dir.display());
+    anyhow::ensure!(
+        !files.is_empty(),
+        "no .safetensors files in {}",
+        dir.display()
+    );
     Ok(files)
 }
 
@@ -97,9 +106,20 @@ impl Engine {
     /// output tokens (full-vocabulary ids) out.
     pub async fn step(&mut self, input: Option<&[i32]>) -> Result<[i32; OUT_RVQ]> {
         let cond = config::cond_frame(&self.style, input.unwrap_or(&[]), self.role, &self.settings);
-        let noise: Vec<f32> = (0..OUT_RVQ).flat_map(|r| self.sampler.next_noise(r)).collect();
-        let (tokens, _) =
-            self.llm.step(&cond, &noise, &[-1; OUT_RVQ], self.settings.top_k, self.settings.temperature, false).await?;
+        let noise: Vec<f32> = (0..OUT_RVQ)
+            .flat_map(|r| self.sampler.next_noise(r))
+            .collect();
+        let (tokens, _) = self
+            .llm
+            .step(
+                &cond,
+                &noise,
+                &[-1; OUT_RVQ],
+                self.settings.top_k,
+                self.settings.temperature,
+                false,
+            )
+            .await?;
         Ok(tokens)
     }
 

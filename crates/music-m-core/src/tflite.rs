@@ -28,11 +28,15 @@ fn u64_at(b: &[u8], p: usize) -> u64 {
 
 impl<'a> Table<'a> {
     fn root(buf: &'a [u8]) -> Self {
-        Table { buf, pos: u32_at(buf, 0) as usize }
+        Table {
+            buf,
+            pos: u32_at(buf, 0) as usize,
+        }
     }
     /// Absolute position of field `fo` (its vtable offset), if present.
     fn field(&self, fo: usize) -> Option<usize> {
-        let vt = (self.pos as i64 - i32::from_le_bytes(self.buf[self.pos..self.pos + 4].try_into().unwrap()) as i64)
+        let vt = (self.pos as i64
+            - i32::from_le_bytes(self.buf[self.pos..self.pos + 4].try_into().unwrap()) as i64)
             as usize;
         let vt_len = u16_at(self.buf, vt) as usize;
         if fo >= vt_len {
@@ -45,7 +49,10 @@ impl<'a> Table<'a> {
         p + u32_at(self.buf, p) as usize
     }
     fn table(&self, fo: usize) -> Option<Table<'a>> {
-        self.field(fo).map(|p| Table { buf: self.buf, pos: self.deref(p) })
+        self.field(fo).map(|p| Table {
+            buf: self.buf,
+            pos: self.deref(p),
+        })
     }
     fn u8(&self, fo: usize, d: u8) -> u8 {
         self.field(fo).map_or(d, |p| self.buf[p])
@@ -60,7 +67,8 @@ impl<'a> Table<'a> {
         self.field(fo).map_or(d, |p| u64_at(self.buf, p))
     }
     fn f32(&self, fo: usize, d: f32) -> f32 {
-        self.field(fo).map_or(d, |p| f32::from_bits(u32_at(self.buf, p)))
+        self.field(fo)
+            .map_or(d, |p| f32::from_bits(u32_at(self.buf, p)))
     }
     fn bool(&self, fo: usize) -> bool {
         self.u8(fo, 0) != 0
@@ -73,15 +81,24 @@ impl<'a> Table<'a> {
         })
     }
     fn i32s(&self, fo: usize) -> Vec<i32> {
-        self.vector(fo).map_or(Vec::new(), |(s, n)| (0..n).map(|i| u32_at(self.buf, s + 4 * i) as i32).collect())
+        self.vector(fo).map_or(Vec::new(), |(s, n)| {
+            (0..n).map(|i| u32_at(self.buf, s + 4 * i) as i32).collect()
+        })
     }
     fn tables(&self, fo: usize) -> Vec<Table<'a>> {
         self.vector(fo).map_or(Vec::new(), |(s, n)| {
-            (0..n).map(|i| Table { buf: self.buf, pos: self.deref(s + 4 * i) }).collect()
+            (0..n)
+                .map(|i| Table {
+                    buf: self.buf,
+                    pos: self.deref(s + 4 * i),
+                })
+                .collect()
         })
     }
     fn string(&self, fo: usize) -> String {
-        self.vector(fo).map_or(String::new(), |(s, n)| String::from_utf8_lossy(&self.buf[s..s + n]).into_owned())
+        self.vector(fo).map_or(String::new(), |(s, n)| {
+            String::from_utf8_lossy(&self.buf[s..s + n]).into_owned()
+        })
     }
 }
 
@@ -106,10 +123,16 @@ pub struct Tensor<'a> {
 
 impl<'a> Tensor<'a> {
     pub fn f32(shape: Vec<usize>, v: Vec<f32>) -> Self {
-        Tensor { shape, data: Data::F32(Cow::Owned(v)) }
+        Tensor {
+            shape,
+            data: Data::F32(Cow::Owned(v)),
+        }
     }
     pub fn i32(shape: Vec<usize>, v: Vec<i32>) -> Self {
-        Tensor { shape, data: Data::I32(Cow::Owned(v)) }
+        Tensor {
+            shape,
+            data: Data::I32(Cow::Owned(v)),
+        }
     }
     pub fn numel(&self) -> usize {
         self.shape.iter().product()
@@ -139,7 +162,10 @@ impl<'a> Tensor<'a> {
             Data::Bool(v) => Data::Bool(v.clone()),
             Data::C64(v) => Data::C64(v.clone()),
         };
-        Tensor { shape: self.shape.clone(), data }
+        Tensor {
+            shape: self.shape.clone(),
+            data,
+        }
     }
     /// Generic element gather by flat index (for layout ops).
     fn gather_flat(&self, idx: &[usize], shape: Vec<usize>) -> Tensor<'static> {
@@ -171,7 +197,11 @@ fn strides(shape: &[usize]) -> Vec<usize> {
 }
 
 fn norm_axis(axis: i32, rank: usize) -> usize {
-    if axis < 0 { (axis + rank as i32) as usize } else { axis as usize }
+    if axis < 0 {
+        (axis + rank as i32) as usize
+    } else {
+        axis as usize
+    }
 }
 
 /// Numpy broadcasting: output shape and, per input, flat source indices.
@@ -312,13 +342,21 @@ impl<'a> Model<'a> {
                     .collect(),
             })
             .collect();
-        Ok(Model { buf, subgraphs, buffers })
+        Ok(Model {
+            buf,
+            subgraphs,
+            buffers,
+        })
     }
 
     /// Input and output shapes of the main graph.
     pub fn io_shapes(&self) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
         let g = &self.subgraphs[0];
-        let s = |ids: &[i32]| ids.iter().map(|&i| g.tensors[i as usize].shape.clone()).collect();
+        let s = |ids: &[i32]| {
+            ids.iter()
+                .map(|&i| g.tensors[i as usize].shape.clone())
+                .collect()
+        };
         (s(&g.inputs), s(&g.outputs))
     }
 
@@ -332,14 +370,27 @@ impl<'a> Model<'a> {
         let data = match info.ty {
             0 => Data::F32(match bytemuck::try_cast_slice(bytes) {
                 Ok(v) => Cow::Borrowed(v),
-                Err(_) => Cow::Owned(bytes.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()),
+                Err(_) => Cow::Owned(
+                    bytes
+                        .chunks_exact(4)
+                        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                        .collect(),
+                ),
             }),
             2 => Data::I32(match bytemuck::try_cast_slice(bytes) {
                 Ok(v) => Cow::Borrowed(v),
-                Err(_) => Cow::Owned(bytes.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect()),
+                Err(_) => Cow::Owned(
+                    bytes
+                        .chunks_exact(4)
+                        .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
+                        .collect(),
+                ),
             }),
             4 => Data::I32(Cow::Owned(
-                bytes.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap()) as i32).collect(),
+                bytes
+                    .chunks_exact(8)
+                    .map(|c| i64::from_le_bytes(c.try_into().unwrap()) as i32)
+                    .collect(),
             )),
             6 => Data::Bool(bytes.iter().map(|&b| b != 0).collect()),
             _ => return None,
@@ -354,7 +405,12 @@ impl<'a> Model<'a> {
 
     fn run_subgraph(&self, gi: usize, inputs: Vec<Tensor<'a>>) -> Result<Vec<Tensor<'a>>> {
         let g = &self.subgraphs[gi];
-        ensure!(inputs.len() == g.inputs.len(), "subgraph {gi}: {} inputs, got {}", g.inputs.len(), inputs.len());
+        ensure!(
+            inputs.len() == g.inputs.len(),
+            "subgraph {gi}: {} inputs, got {}",
+            g.inputs.len(),
+            inputs.len()
+        );
         let mut vals: Vec<Option<Tensor<'a>>> = vec![None; g.tensors.len()];
         for (&i, t) in g.inputs.iter().zip(inputs) {
             vals[i as usize] = Some(t);
@@ -372,7 +428,11 @@ impl<'a> Model<'a> {
                 })
                 .collect();
             let outs = self.eval(gi, op, ins).with_context(|| {
-                let name = op.outputs.first().map(|&o| g.tensors[o as usize].name.as_str()).unwrap_or("");
+                let name = op
+                    .outputs
+                    .first()
+                    .map(|&o| g.tensors[o as usize].name.as_str())
+                    .unwrap_or("");
                 format!("subgraph {gi} op {n} (code {}) -> {name}", op.code)
             })?;
             for (&o, t) in op.outputs.iter().zip(outs) {
@@ -390,22 +450,37 @@ impl<'a> Model<'a> {
             .collect()
     }
 
-    fn eval(&self, gi: usize, op: &Op<'a>, ins: Vec<Option<Tensor<'a>>>) -> Result<Vec<Tensor<'a>>> {
+    fn eval(
+        &self,
+        gi: usize,
+        op: &Op<'a>,
+        ins: Vec<Option<Tensor<'a>>>,
+    ) -> Result<Vec<Tensor<'a>>> {
         let g = &self.subgraphs[gi];
         let inp = |i: usize| -> Result<&Tensor<'a>> {
-            ins.get(i).and_then(|t| t.as_ref()).ok_or_else(|| anyhow!("missing input {i}"))
+            ins.get(i)
+                .and_then(|t| t.as_ref())
+                .ok_or_else(|| anyhow!("missing input {i}"))
         };
         let opt = op.options;
         let o_i32 = |fo: usize, d: i32| opt.map_or(d, |t| t.i32(fo, d));
         let o_u8 = |fo: usize| opt.map_or(0, |t| t.u8(fo, 0));
-        let out_ty = op.outputs.first().map(|&o| g.tensors[o as usize].ty).unwrap_or(0);
+        let out_ty = op
+            .outputs
+            .first()
+            .map(|&o| g.tensors[o as usize].ty)
+            .unwrap_or(0);
         let one = |t: Tensor<'a>| Ok(vec![t]);
         match op.code {
             // ADD, MUL, SUB, DIV, MAXIMUM, MINIMUM
             0 | 18 | 41 | 42 | 55 | 57 => {
                 let (a, b) = (inp(0)?, inp(1)?);
                 let (shape, idx) = broadcast(&[&a.shape, &b.shape])?;
-                let act = if matches!(op.code, 0 | 18 | 41 | 42) { o_u8(4) } else { 0 };
+                let act = if matches!(op.code, 0 | 18 | 41 | 42) {
+                    o_u8(4)
+                } else {
+                    0
+                };
                 match (&a.data, &b.data) {
                     (Data::F32(x), Data::F32(y)) => {
                         let f: fn(f32, f32) -> f32 = match op.code {
@@ -416,7 +491,11 @@ impl<'a> Model<'a> {
                             55 => f32::max,
                             _ => f32::min,
                         };
-                        let mut v: Vec<f32> = idx[0].iter().zip(&idx[1]).map(|(&i, &j)| f(x[i], y[j])).collect();
+                        let mut v: Vec<f32> = idx[0]
+                            .iter()
+                            .zip(&idx[1])
+                            .map(|(&i, &j)| f(x[i], y[j]))
+                            .collect();
                         activation(&mut v, act)?;
                         one(Tensor::f32(shape, v))
                     }
@@ -429,7 +508,14 @@ impl<'a> Model<'a> {
                             55 => |a, b| a.max(b),
                             _ => |a, b| a.min(b),
                         };
-                        one(Tensor::i32(shape, idx[0].iter().zip(&idx[1]).map(|(&i, &j)| f(x[i], y[j])).collect()))
+                        one(Tensor::i32(
+                            shape,
+                            idx[0]
+                                .iter()
+                                .zip(&idx[1])
+                                .map(|(&i, &j)| f(x[i], y[j]))
+                                .collect(),
+                        ))
                     }
                     _ => bail!("binary op on {} and {}", kind(&a.data), kind(&b.data)),
                 }
@@ -450,8 +536,15 @@ impl<'a> Model<'a> {
                         _ => f64::NAN,
                     }
                 };
-                let v = idx[0].iter().zip(&idx[1]).map(|(&i, &j)| cmp(get(a, i), get(b, j))).collect();
-                one(Tensor { shape, data: Data::Bool(v) })
+                let v = idx[0]
+                    .iter()
+                    .zip(&idx[1])
+                    .map(|(&i, &j)| cmp(get(a, i), get(b, j)))
+                    .collect();
+                one(Tensor {
+                    shape,
+                    data: Data::Bool(v),
+                })
             }
             // SELECT_V2
             123 => {
@@ -461,11 +554,27 @@ impl<'a> Model<'a> {
                 match (&x.data, &y.data) {
                     (Data::F32(a), Data::F32(b)) => one(Tensor::f32(
                         shape,
-                        (0..idx[0].len()).map(|k| if cv[idx[0][k]] { a[idx[1][k]] } else { b[idx[2][k]] }).collect(),
+                        (0..idx[0].len())
+                            .map(|k| {
+                                if cv[idx[0][k]] {
+                                    a[idx[1][k]]
+                                } else {
+                                    b[idx[2][k]]
+                                }
+                            })
+                            .collect(),
                     )),
                     (Data::I32(a), Data::I32(b)) => one(Tensor::i32(
                         shape,
-                        (0..idx[0].len()).map(|k| if cv[idx[0][k]] { a[idx[1][k]] } else { b[idx[2][k]] }).collect(),
+                        (0..idx[0].len())
+                            .map(|k| {
+                                if cv[idx[0][k]] {
+                                    a[idx[1][k]]
+                                } else {
+                                    b[idx[2][k]]
+                                }
+                            })
+                            .collect(),
                     )),
                     _ => bail!("select on mixed types"),
                 }
@@ -490,17 +599,25 @@ impl<'a> Model<'a> {
                             if approx {
                                 0.5 * x * (1.0 + (0.797_884_6 * (x + 0.044715 * x * x * x)).tanh())
                             } else {
-                                (0.5 * x as f64 * (1.0 + libm::erf(x as f64 / std::f64::consts::SQRT_2))) as f32
+                                (0.5 * x as f64
+                                    * (1.0 + libm::erf(x as f64 / std::f64::consts::SQRT_2)))
+                                    as f32
                             }
                         }
                     }
                 };
                 match &a.data {
-                    Data::F32(v) => one(Tensor::f32(a.shape.clone(), v.iter().map(|&x| f(x)).collect())),
-                    Data::I32(v) if op.code == 59 => one(Tensor::i32(a.shape.clone(), v.iter().map(|x| -x).collect())),
-                    Data::I32(v) if op.code == 101 => {
-                        one(Tensor::i32(a.shape.clone(), v.iter().map(|x| x.abs()).collect()))
+                    Data::F32(v) => one(Tensor::f32(
+                        a.shape.clone(),
+                        v.iter().map(|&x| f(x)).collect(),
+                    )),
+                    Data::I32(v) if op.code == 59 => {
+                        one(Tensor::i32(a.shape.clone(), v.iter().map(|x| -x).collect()))
                     }
+                    Data::I32(v) if op.code == 101 => one(Tensor::i32(
+                        a.shape.clone(),
+                        v.iter().map(|x| x.abs()).collect(),
+                    )),
                     d => bail!("unary op on {}", kind(d)),
                 }
             }
@@ -519,24 +636,47 @@ impl<'a> Model<'a> {
                     6 => Data::Bool(vals.iter().map(|&x| x != 0.0).collect()),
                     t => bail!("cast to type {t}"),
                 };
-                one(Tensor { shape: a.shape.clone(), data })
+                one(Tensor {
+                    shape: a.shape.clone(),
+                    data,
+                })
             }
             // RESHAPE
             22 => {
                 let a = inp(0)?;
                 let mut target: Vec<i64> = match ins.get(1).and_then(|t| t.as_ref()) {
                     Some(t) => t.as_i32()?.iter().map(|&d| d as i64).collect(),
-                    None => opt.map(|t| t.i32s(4)).unwrap_or_default().iter().map(|&d| d as i64).collect(),
+                    None => opt
+                        .map(|t| t.i32s(4))
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|&d| d as i64)
+                        .collect(),
                 };
                 if target.is_empty() && a.numel() != 1 {
-                    target = g.tensors[op.outputs[0] as usize].shape.iter().map(|&d| d as i64).collect();
+                    target = g.tensors[op.outputs[0] as usize]
+                        .shape
+                        .iter()
+                        .map(|&d| d as i64)
+                        .collect();
                 }
                 let known: i64 = target.iter().filter(|&&d| d >= 0).product();
                 let shape = target
                     .iter()
-                    .map(|&d| if d < 0 { a.numel() / known.max(1) as usize } else { d as usize })
+                    .map(|&d| {
+                        if d < 0 {
+                            a.numel() / known.max(1) as usize
+                        } else {
+                            d as usize
+                        }
+                    })
                     .collect::<Vec<_>>();
-                ensure!(shape.iter().product::<usize>() == a.numel(), "reshape {:?} -> {:?}", a.shape, shape);
+                ensure!(
+                    shape.iter().product::<usize>() == a.numel(),
+                    "reshape {:?} -> {:?}",
+                    a.shape,
+                    shape
+                );
                 let mut t = a.clone();
                 t.shape = shape;
                 one(t)
@@ -568,13 +708,18 @@ impl<'a> Model<'a> {
                 let (xv, wv) = (x.as_f32()?, w.as_f32()?);
                 let (n, k) = (w.shape[0], w.shape[1]);
                 let m = x.numel() / k;
-                let bias = ins.get(2).and_then(|t| t.as_ref()).map(|t| t.as_f32()).transpose()?;
+                let bias = ins
+                    .get(2)
+                    .and_then(|t| t.as_ref())
+                    .map(|t| t.as_f32())
+                    .transpose()?;
                 let mut out = vec![0.0f32; m * n];
                 crate::ops::par_chunks(&mut out, n, |start, row| {
                     let r = start / n;
                     let xr = &xv[r * k..(r + 1) * k];
                     for (j, o) in row.iter_mut().enumerate() {
-                        *o = crate::ops::dot(xr, &wv[j * k..(j + 1) * k]) + bias.map_or(0.0, |b| b[j]);
+                        *o = crate::ops::dot(xr, &wv[j * k..(j + 1) * k])
+                            + bias.map_or(0.0, |b| b[j]);
                     }
                 });
                 activation(&mut out, o_u8(4))?;
@@ -590,7 +735,10 @@ impl<'a> Model<'a> {
             // BATCH_MATMUL
             126 => {
                 let (a, b) = (inp(0)?, inp(1)?);
-                let (adj_x, adj_y) = (opt.is_some_and(|t| t.bool(4)), opt.is_some_and(|t| t.bool(6)));
+                let (adj_x, adj_y) = (
+                    opt.is_some_and(|t| t.bool(4)),
+                    opt.is_some_and(|t| t.bool(6)),
+                );
                 let (ra, rb) = (a.shape.len(), b.shape.len());
                 let (am, ak) = (a.shape[ra - 2], a.shape[ra - 1]);
                 let (bk, bn) = (b.shape[rb - 2], b.shape[rb - 1]);
@@ -601,16 +749,25 @@ impl<'a> Model<'a> {
                 let (av, bv) = (a.as_f32()?, b.as_f32()?);
                 let nb = idx[0].len().max(1);
                 ensure!(
-                    av.len() == a.numel() && bv.len() == b.numel()
+                    av.len() == a.numel()
+                        && bv.len() == b.numel()
                         && idx[0].iter().all(|&i| (i + 1) * am * ak <= av.len())
                         && idx[1].iter().all(|&i| (i + 1) * bk * bn <= bv.len()),
-                    "batch_matmul shapes {:?} x {:?} (data {} / {})", a.shape, b.shape, av.len(), bv.len()
+                    "batch_matmul shapes {:?} x {:?} (data {} / {})",
+                    a.shape,
+                    b.shape,
+                    av.len(),
+                    bv.len()
                 );
                 let mut out = vec![0.0f32; nb * m * n];
                 // Pre-transpose B to [n][k] per batch for contiguous dots.
                 crate::ops::par_chunks(&mut out, m * n, |start, ob| {
                     let bi = start / (m * n);
-                    let (ia, ib) = if idx[0].is_empty() { (0, 0) } else { (idx[0][bi], idx[1][bi]) };
+                    let (ia, ib) = if idx[0].is_empty() {
+                        (0, 0)
+                    } else {
+                        (idx[0][bi], idx[1][bi])
+                    };
                     let pa = &av[ia * am * ak..(ia + 1) * am * ak];
                     let pb = &bv[ib * bk * bn..(ib + 1) * bk * bn];
                     let arow: Vec<f32> = if adj_x {
@@ -625,7 +782,10 @@ impl<'a> Model<'a> {
                     };
                     for i in 0..m {
                         for j in 0..n {
-                            ob[i * n + j] = crate::ops::dot(&arow[i * k..(i + 1) * k], &bcol[j * k..(j + 1) * k]);
+                            ob[i * n + j] = crate::ops::dot(
+                                &arow[i * k..(i + 1) * k],
+                                &bcol[j * k..(j + 1) * k],
+                            );
                         }
                     }
                 });
@@ -654,10 +814,18 @@ impl<'a> Model<'a> {
             74 | 82 | 40 => {
                 let a = inp(0)?;
                 let rank = a.shape.len();
-                let axes: Vec<usize> = inp(1)?.as_i32()?.iter().map(|&x| norm_axis(x, rank)).collect();
+                let axes: Vec<usize> = inp(1)?
+                    .as_i32()?
+                    .iter()
+                    .map(|&x| norm_axis(x, rank))
+                    .collect();
                 let keep = opt.is_some_and(|t| t.bool(4));
-                let out_full: Vec<usize> =
-                    a.shape.iter().enumerate().map(|(i, &d)| if axes.contains(&i) { 1 } else { d }).collect();
+                let out_full: Vec<usize> = a
+                    .shape
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &d)| if axes.contains(&i) { 1 } else { d })
+                    .collect();
                 let on: usize = out_full.iter().product();
                 let ost = strides(&out_full);
                 let st = strides(&a.shape);
@@ -675,11 +843,23 @@ impl<'a> Model<'a> {
                 let shape: Vec<usize> = if keep {
                     out_full.clone()
                 } else {
-                    a.shape.iter().enumerate().filter(|(i, _)| !axes.contains(i)).map(|(_, &d)| d).collect()
+                    a.shape
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !axes.contains(i))
+                        .map(|(_, &d)| d)
+                        .collect()
                 };
                 match &a.data {
                     Data::F32(v) => {
-                        let mut acc = vec![if op.code == 82 { f32::NEG_INFINITY } else { 0.0 }; on];
+                        let mut acc = vec![
+                            if op.code == 82 {
+                                f32::NEG_INFINITY
+                            } else {
+                                0.0
+                            };
+                            on
+                        ];
                         let mut acc64 = vec![0.0f64; on];
                         for (i, &x) in v.iter().enumerate() {
                             let t = target(i);
@@ -699,7 +879,11 @@ impl<'a> Model<'a> {
                         let mut acc = vec![if op.code == 82 { i32::MIN } else { 0 }; on];
                         for (i, &x) in v.iter().enumerate() {
                             let t = target(i);
-                            acc[t] = if op.code == 82 { acc[t].max(x) } else { acc[t] + x };
+                            acc[t] = if op.code == 82 {
+                                acc[t].max(x)
+                            } else {
+                                acc[t] + x
+                            };
                         }
                         if op.code == 40 {
                             acc.iter_mut().for_each(|s| *s /= count as i32);
@@ -745,17 +929,32 @@ impl<'a> Model<'a> {
                 }
                 let joined = match &parts[0].data {
                     Data::F32(_) => Data::F32(Cow::Owned(
-                        parts.iter().map(|p| p.as_f32()).collect::<Result<Vec<_>>>()?.concat(),
+                        parts
+                            .iter()
+                            .map(|p| p.as_f32())
+                            .collect::<Result<Vec<_>>>()?
+                            .concat(),
                     )),
                     Data::I32(_) => Data::I32(Cow::Owned(
-                        parts.iter().map(|p| p.as_i32()).collect::<Result<Vec<_>>>()?.concat(),
+                        parts
+                            .iter()
+                            .map(|p| p.as_i32())
+                            .collect::<Result<Vec<_>>>()?
+                            .concat(),
                     )),
-                    Data::Bool(_) => {
-                        Data::Bool(parts.iter().map(|p| p.as_bool()).collect::<Result<Vec<_>>>()?.concat())
-                    }
+                    Data::Bool(_) => Data::Bool(
+                        parts
+                            .iter()
+                            .map(|p| p.as_bool())
+                            .collect::<Result<Vec<_>>>()?
+                            .concat(),
+                    ),
                     Data::C64(_) => bail!("concat of complex"),
                 };
-                let all = Tensor { shape: vec![base], data: joined };
+                let all = Tensor {
+                    shape: vec![base],
+                    data: joined,
+                };
                 res.push(all.gather_flat(&idx, shape));
                 Ok(res)
             }
@@ -770,13 +969,26 @@ impl<'a> Model<'a> {
                     let size = inp(2)?.as_i32()?;
                     for d in 0..rank {
                         b[d] = begin[d] as i64;
-                        e[d] = if size[d] < 0 { a.shape[d] as i64 } else { b[d] + size[d] as i64 };
+                        e[d] = if size[d] < 0 {
+                            a.shape[d] as i64
+                        } else {
+                            b[d] + size[d] as i64
+                        };
                     }
                 } else {
                     let end = inp(2)?.as_i32()?;
                     let st = inp(3)?.as_i32()?;
-                    let (bm, em, elm, nam, sm) = (o_i32(4, 0), o_i32(6, 0), o_i32(8, 0), o_i32(10, 0), o_i32(12, 0));
-                    ensure!(elm == 0 && nam == 0, "strided_slice ellipsis/new-axis masks not supported");
+                    let (bm, em, elm, nam, sm) = (
+                        o_i32(4, 0),
+                        o_i32(6, 0),
+                        o_i32(8, 0),
+                        o_i32(10, 0),
+                        o_i32(12, 0),
+                    );
+                    ensure!(
+                        elm == 0 && nam == 0,
+                        "strided_slice ellipsis/new-axis masks not supported"
+                    );
                     let offset = opt.is_some_and(|t| t.bool(14));
                     for d in 0..rank {
                         let dim = a.shape[d] as i64;
@@ -800,8 +1012,16 @@ impl<'a> Model<'a> {
                             s[d] = 1;
                             shrink[d] = true;
                         }
-                        b[d] = if s[d] > 0 { bb.clamp(0, dim) } else { bb.clamp(-1, dim - 1) };
-                        e[d] = if s[d] > 0 { ee.clamp(0, dim) } else { ee.clamp(-1, dim - 1) };
+                        b[d] = if s[d] > 0 {
+                            bb.clamp(0, dim)
+                        } else {
+                            bb.clamp(-1, dim - 1)
+                        };
+                        e[d] = if s[d] > 0 {
+                            ee.clamp(0, dim)
+                        } else {
+                            ee.clamp(-1, dim - 1)
+                        };
                     }
                 }
                 let ranges: Vec<Vec<usize>> = (0..rank)
@@ -830,14 +1050,30 @@ impl<'a> Model<'a> {
                         coord[d] = 0;
                     }
                 }
-                let shape = full.iter().enumerate().filter(|(d, _)| !shrink[*d]).map(|(_, &x)| x).collect();
+                let shape = full
+                    .iter()
+                    .enumerate()
+                    .filter(|(d, _)| !shrink[*d])
+                    .map(|(_, &x)| x)
+                    .collect();
                 one(a.gather_flat(&idx, shape))
             }
             // GATHER, EMBEDDING_LOOKUP
             36 | 7 => {
-                let (params, ids) = if op.code == 7 { (inp(1)?, inp(0)?) } else { (inp(0)?, inp(1)?) };
-                let axis = if op.code == 7 { 0 } else { norm_axis(o_i32(4, 0), params.shape.len()) };
-                ensure!(op.code == 7 || o_i32(6, 0) == 0, "gather batch_dims not supported");
+                let (params, ids) = if op.code == 7 {
+                    (inp(1)?, inp(0)?)
+                } else {
+                    (inp(0)?, inp(1)?)
+                };
+                let axis = if op.code == 7 {
+                    0
+                } else {
+                    norm_axis(o_i32(4, 0), params.shape.len())
+                };
+                ensure!(
+                    op.code == 7 || o_i32(6, 0) == 0,
+                    "gather batch_dims not supported"
+                );
                 let ids = ids.as_i32()?.to_vec();
                 let id_shape = inp(if op.code == 7 { 0 } else { 1 })?.shape.clone();
                 let outer: usize = params.shape[..axis].iter().product();
@@ -861,8 +1097,9 @@ impl<'a> Model<'a> {
                 let a = inp(0)?;
                 let p = inp(1)?.as_i32()?;
                 let rank = a.shape.len();
-                let shape: Vec<usize> =
-                    (0..rank).map(|d| a.shape[d] + p[2 * d] as usize + p[2 * d + 1] as usize).collect();
+                let shape: Vec<usize> = (0..rank)
+                    .map(|d| a.shape[d] + p[2 * d] as usize + p[2 * d + 1] as usize)
+                    .collect();
                 let st = strides(&a.shape);
                 let n: usize = shape.iter().product();
                 let src = a.as_f32()?;
@@ -897,7 +1134,10 @@ impl<'a> Model<'a> {
                 let ids = inp(0)?;
                 let depth = inp(1)?.as_i32()?[0] as usize;
                 let (on, off) = (inp(2)?.as_f32()?[0], inp(3)?.as_f32()?[0]);
-                ensure!(o_i32(4, -1) == -1 || o_i32(4, -1) as usize == ids.shape.len(), "one_hot axis");
+                ensure!(
+                    o_i32(4, -1) == -1 || o_i32(4, -1) as usize == ids.shape.len(),
+                    "one_hot axis"
+                );
                 let mut v = vec![off; ids.numel() * depth];
                 for (i, &k) in ids.as_i32()?.iter().enumerate() {
                     if k >= 0 && (k as usize) < depth {
@@ -940,7 +1180,10 @@ impl<'a> Model<'a> {
                 let a = inp(0)?;
                 let rank = a.shape.len();
                 let axis = norm_axis(inp(1)?.as_i32()?[0], rank);
-                let (excl, rev) = (opt.is_some_and(|t| t.bool(4)), opt.is_some_and(|t| t.bool(6)));
+                let (excl, rev) = (
+                    opt.is_some_and(|t| t.bool(4)),
+                    opt.is_some_and(|t| t.bool(6)),
+                );
                 let outer: usize = a.shape[..axis].iter().product();
                 let inner: usize = a.shape[axis + 1..].iter().product();
                 let dim = a.shape[axis];
@@ -967,11 +1210,17 @@ impl<'a> Model<'a> {
                 match &a.data {
                     Data::F32(v) => {
                         let r = run(&|f| v[f] as f64);
-                        one(Tensor::f32(a.shape.clone(), r.iter().map(|&x| x as f32).collect()))
+                        one(Tensor::f32(
+                            a.shape.clone(),
+                            r.iter().map(|&x| x as f32).collect(),
+                        ))
                     }
                     Data::I32(v) => {
                         let r = run(&|f| v[f] as f64);
-                        one(Tensor::i32(a.shape.clone(), r.iter().map(|&x| x as i32).collect()))
+                        one(Tensor::i32(
+                            a.shape.clone(),
+                            r.iter().map(|&x| x as i32).collect(),
+                        ))
                     }
                     d => bail!("cumsum on {}", kind(d)),
                 }
@@ -992,7 +1241,12 @@ impl<'a> Model<'a> {
                 let mut out = vec![0.0f32; rows * bins * 2];
                 for r in 0..rows {
                     let mut buf: Vec<rustfft::num_complex::Complex<f64>> = (0..w)
-                        .map(|i| rustfft::num_complex::Complex::new(if i < iw { v[r * iw + i] as f64 } else { 0.0 }, 0.0))
+                        .map(|i| {
+                            rustfft::num_complex::Complex::new(
+                                if i < iw { v[r * iw + i] as f64 } else { 0.0 },
+                                0.0,
+                            )
+                        })
                         .collect();
                     fft.process(&mut buf);
                     for k in 0..bins {
@@ -1002,28 +1256,41 @@ impl<'a> Model<'a> {
                 }
                 let mut shape = a.shape.clone();
                 shape[rank - 1] = bins;
-                one(Tensor { shape, data: Data::C64(out) })
+                one(Tensor {
+                    shape,
+                    data: Data::C64(out),
+                })
             }
             // COMPLEX_ABS
             135 => {
                 let a = inp(0)?;
-                let Data::C64(v) = &a.data else { bail!("complex_abs on {}", kind(&a.data)) };
+                let Data::C64(v) = &a.data else {
+                    bail!("complex_abs on {}", kind(&a.data))
+                };
                 one(Tensor::f32(
                     a.shape.clone(),
-                    v.chunks(2).map(|c| ((c[0] as f64).hypot(c[1] as f64)) as f32).collect(),
+                    v.chunks(2)
+                        .map(|c| ((c[0] as f64).hypot(c[1] as f64)) as f32)
+                        .collect(),
                 ))
             }
             // WHILE
             119 => {
                 let (cond, body) = (o_i32(4, 0) as usize, o_i32(6, 0) as usize);
-                let mut state: Vec<Tensor<'a>> =
-                    ins.into_iter().map(|t| t.ok_or_else(|| anyhow!("while: missing input"))).collect::<Result<_>>()?;
+                let mut state: Vec<Tensor<'a>> = ins
+                    .into_iter()
+                    .map(|t| t.ok_or_else(|| anyhow!("while: missing input")))
+                    .collect::<Result<_>>()?;
                 loop {
                     let c = self.run_subgraph(cond, state.clone())?;
                     if !c[0].as_bool()?[0] {
                         break;
                     }
-                    state = self.run_subgraph(body, state)?.into_iter().map(|t| t.to_owned_static()).collect();
+                    state = self
+                        .run_subgraph(body, state)?
+                        .into_iter()
+                        .map(|t| t.to_owned_static())
+                        .collect();
                 }
                 Ok(state)
             }

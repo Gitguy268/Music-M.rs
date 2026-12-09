@@ -38,7 +38,11 @@ impl<'a> Attention<'a> {
             k: get(s, p, "attention/key_projection/kernel")?,
             v: get(s, p, "attention/value_projection/kernel")?,
             o: get(s, p, "output_projection/kernel")?,
-            sinks: if sinks { Some(get(s, p, "attention/sink_scalars")?) } else { None },
+            sinks: if sinks {
+                Some(get(s, p, "attention/sink_scalars")?)
+            } else {
+                None
+            },
         })
     }
 }
@@ -67,12 +71,22 @@ impl<'a> Ffn<'a> {
     fn forward(&self, x: &mut [f32], d: &Dims, trace: &mut dyn FnMut(&str, &[f32])) {
         let h = ops::rms_norm(x, &self.pre_norm, config::NORM_EPS);
         trace("in:ff.w1", &h);
-        let mut a = Mat::InOut { w: &self.w1, inp: d.model, out: d.hidden }.apply(&h, Some(&self.b1));
+        let mut a = Mat::InOut {
+            w: &self.w1,
+            inp: d.model,
+            out: d.hidden,
+        }
+        .apply(&h, Some(&self.b1));
         for v in a.iter_mut() {
             *v = ops::gelu_tanh(*v);
         }
         trace("in:ff.w2", &a);
-        let y = Mat::InOut { w: &self.w2, inp: d.hidden, out: d.model }.apply(&a, Some(&self.b2));
+        let y = Mat::InOut {
+            w: &self.w2,
+            inp: d.hidden,
+            out: d.model,
+        }
+        .apply(&a, Some(&self.b2));
         let y = ops::rms_norm(&y, &self.post_norm, config::NORM_EPS);
         ops::add_in_place(x, &y);
     }
@@ -98,16 +112,46 @@ struct AttendCfg {
 impl<'a> Attention<'a> {
     /// Projects queries from `x_norm` and keys/values from `kv_src`, attends
     /// over the cache plus the current entry, and returns the residual input.
-    fn attend(&self, x_norm: &[f32], kv_src: &[f32], cache: &mut KvCache, cfg: AttendCfg, trace: &mut dyn FnMut(&str, &[f32])) -> Vec<f32> {
+    fn attend(
+        &self,
+        x_norm: &[f32],
+        kv_src: &[f32],
+        cache: &mut KvCache,
+        cfg: AttendCfg,
+        trace: &mut dyn FnMut(&str, &[f32]),
+    ) -> Vec<f32> {
         let d = cfg.dims;
         let width = d.heads * d.head_dim;
-        let mut q = Mat::InOut { w: &self.q, inp: d.model, out: width }.apply(x_norm, None);
-        let mut k = Mat::InOut { w: &self.k, inp: d.model, out: width }.apply(kv_src, None);
-        let v = Mat::InOut { w: &self.v, inp: d.model, out: width }.apply(kv_src, None);
+        let mut q = Mat::InOut {
+            w: &self.q,
+            inp: d.model,
+            out: width,
+        }
+        .apply(x_norm, None);
+        let mut k = Mat::InOut {
+            w: &self.k,
+            inp: d.model,
+            out: width,
+        }
+        .apply(kv_src, None);
+        let v = Mat::InOut {
+            w: &self.v,
+            inp: d.model,
+            out: width,
+        }
+        .apply(kv_src, None);
         let pos = cache.time as f32;
         for h in 0..d.heads {
-            ops::rope(&mut q[h * d.head_dim..(h + 1) * d.head_dim], pos, config::ROPE_BASE);
-            ops::rope(&mut k[h * d.head_dim..(h + 1) * d.head_dim], pos, config::ROPE_BASE);
+            ops::rope(
+                &mut q[h * d.head_dim..(h + 1) * d.head_dim],
+                pos,
+                config::ROPE_BASE,
+            );
+            ops::rope(
+                &mut k[h * d.head_dim..(h + 1) * d.head_dim],
+                pos,
+                config::ROPE_BASE,
+            );
         }
         let scale = 1.0 / (d.head_dim as f32).sqrt();
         for x in q.iter_mut() {
@@ -137,10 +181,16 @@ impl<'a> Attention<'a> {
             if cfg.dad {
                 // Distance from the query: 0 for the current key, n for the
                 // n-th previous frame; the sink sits at the window start.
-                let keep = |dist: usize| 1.0 - (config::DAD_RATE - config::DAD_ALPHA.powi(dist as i32)).max(0.0);
+                let keep = |dist: usize| {
+                    1.0 - (config::DAD_RATE - config::DAD_ALPHA.powi(dist as i32)).max(0.0)
+                };
                 let total = logits.len();
                 for (i, w) in logits.iter_mut().enumerate() {
-                    let dist = if sink == 1 && i == 0 { k_dim - 1 } else { total - 1 - i };
+                    let dist = if sink == 1 && i == 0 {
+                        k_dim - 1
+                    } else {
+                        total - 1 - i
+                    };
                     *w *= keep(dist);
                 }
             }
@@ -163,11 +213,23 @@ impl<'a> Attention<'a> {
         cache.time += 1;
         trace("in:o", &ctx);
         // Output projection kernel is [d, n, h]: [out, in].
-        Mat::OutIn { w: &self.o, inp: width, out: d.model }.apply(&ctx, None)
+        Mat::OutIn {
+            w: &self.o,
+            inp: width,
+            out: d.model,
+        }
+        .apply(&ctx, None)
     }
 
     /// Residual self- (or cross-) attention sublayer.
-    fn forward(&self, x: &mut [f32], source: Option<&[f32]>, cache: &mut KvCache, cfg: AttendCfg, trace: &mut dyn FnMut(&str, &[f32])) {
+    fn forward(
+        &self,
+        x: &mut [f32],
+        source: Option<&[f32]>,
+        cache: &mut KvCache,
+        cfg: AttendCfg,
+        trace: &mut dyn FnMut(&str, &[f32]),
+    ) {
         let h = ops::rms_norm(x, &self.pre_norm, config::NORM_EPS);
         match source {
             None => trace("in:qkv", &h),
@@ -192,7 +254,11 @@ impl<'a> Block<'a> {
     fn load(s: &'a Store, p: &str, sinks: bool, cross: bool) -> Result<Self> {
         Ok(Self {
             self_attn: Attention::load(s, &format!("{p}self_attention/"), sinks)?,
-            cross_attn: if cross { Some(Attention::load(s, &format!("{p}cross_attention/"), sinks)?) } else { None },
+            cross_attn: if cross {
+                Some(Attention::load(s, &format!("{p}cross_attention/"), sinks)?)
+            } else {
+                None
+            },
             ffn: Ffn::load(s, &format!("{p}ffn/"))?,
         })
     }
@@ -207,7 +273,10 @@ pub struct StackState {
 
 impl StackState {
     fn new(layers: usize) -> Self {
-        Self { self_kv: vec![KvCache::default(); layers], cross_kv: vec![KvCache::default(); layers] }
+        Self {
+            self_kv: vec![KvCache::default(); layers],
+            cross_kv: vec![KvCache::default(); layers],
+        }
     }
 }
 
@@ -218,26 +287,55 @@ struct Stack<'a> {
 }
 
 impl<'a> Stack<'a> {
-    fn load(s: &'a Store, p: &str, dims: Dims, sinks: bool, cross: bool, dad: bool) -> Result<Self> {
+    fn load(
+        s: &'a Store,
+        p: &str,
+        dims: Dims,
+        sinks: bool,
+        cross: bool,
+        dad: bool,
+    ) -> Result<Self> {
         let blocks = (0..dims.layers)
             .map(|i| Block::load(s, &format!("{p}x_layers_{i}/"), sinks, cross))
             .collect::<Result<_>>()?;
         Ok(Self { blocks, dims, dad })
     }
 
-    fn forward(&self, x: &mut [f32], source: Option<&[f32]>, st: &mut StackState, mut trace: impl FnMut(&str, &[f32])) {
+    fn forward(
+        &self,
+        x: &mut [f32],
+        source: Option<&[f32]>,
+        st: &mut StackState,
+        mut trace: impl FnMut(&str, &[f32]),
+    ) {
         for (i, b) in self.blocks.iter().enumerate() {
-            b.self_attn.forward(x, None, &mut st.self_kv[i], AttendCfg { dims: self.dims, dad: self.dad }, &mut |n, v| {
-                trace(&n.replace("in:", &format!("in:{i}.sa.")), v)
-            });
+            b.self_attn.forward(
+                x,
+                None,
+                &mut st.self_kv[i],
+                AttendCfg {
+                    dims: self.dims,
+                    dad: self.dad,
+                },
+                &mut |n, v| trace(&n.replace("in:", &format!("in:{i}.sa.")), v),
+            );
             trace(&format!("block{i}_sub0"), x);
             if let Some(c) = &b.cross_attn {
-                c.forward(x, source, &mut st.cross_kv[i], AttendCfg { dims: self.dims, dad: false }, &mut |n, v| {
-                    trace(&n.replace("in:", &format!("in:{i}.ca.")), v)
-                });
+                c.forward(
+                    x,
+                    source,
+                    &mut st.cross_kv[i],
+                    AttendCfg {
+                        dims: self.dims,
+                        dad: false,
+                    },
+                    &mut |n, v| trace(&n.replace("in:", &format!("in:{i}.ca.")), v),
+                );
                 trace(&format!("block{i}_sub1"), x);
             }
-            b.ffn.forward(x, &self.dims, &mut |n, v| trace(&n.replace("in:ff", &format!("in:{i}.ff")), v));
+            b.ffn.forward(x, &self.dims, &mut |n, v| {
+                trace(&n.replace("in:ff", &format!("in:{i}.ff")), v)
+            });
             trace(&format!("block{i}"), x);
         }
     }
@@ -282,20 +380,49 @@ impl<'a> Llm<'a> {
         let e = format!("{prefix}encoder/body/");
         let d = format!("{prefix}decoder/");
         let llm = Self {
-            style_embed: s.f32(&format!("{e}layers_1/branched_mulan_embedder/mulan_embedder/mulan_dequantizer/embedding"))?,
-            style_adapter: s.f32(&format!("{e}layers_1/branched_mulan_embedder/mulan_embedder/depth_input_adapter/kernel"))?,
-            regular_embed: s.f32(&format!("{e}layers_1/branched_regular_embedder/regular_embedder/embedding"))?,
+            style_embed: s.f32(&format!(
+                "{e}layers_1/branched_mulan_embedder/mulan_embedder/mulan_dequantizer/embedding"
+            ))?,
+            style_adapter: s.f32(&format!(
+                "{e}layers_1/branched_mulan_embedder/mulan_embedder/depth_input_adapter/kernel"
+            ))?,
+            regular_embed: s.f32(&format!(
+                "{e}layers_1/branched_regular_embedder/regular_embedder/embedding"
+            ))?,
             encoder: Stack::load(s, &format!("{e}transformer/"), ENCODER, true, false, false)?,
-            encoder_ln: (s.f32(&format!("{e}encoder_ln/scale"))?, s.f32(&format!("{e}encoder_ln/bias"))?),
+            encoder_ln: (
+                s.f32(&format!("{e}encoder_ln/scale"))?,
+                s.f32(&format!("{e}encoder_ln/bias"))?,
+            ),
             embed: s.f32(&format!("{d}decoder_embedding/embedding/embedding"))?,
-            temporal: Stack::load(s, &format!("{d}temporal_body/transformer/"), TEMPORAL, true, true, true)?,
+            temporal: Stack::load(
+                s,
+                &format!("{d}temporal_body/transformer/"),
+                TEMPORAL,
+                true,
+                true,
+                true,
+            )?,
             depth_adapter: s.f32(&format!("{d}depth_body/depth_input_adapter/kernel"))?,
-            depth: Stack::load(s, &format!("{d}depth_body/transformer/"), DEPTH, false, false, false)?,
-            final_ln: (s.f32(&format!("{d}depth_body/final_ln/scale"))?, s.f32(&format!("{d}depth_body/final_ln/bias"))?),
+            depth: Stack::load(
+                s,
+                &format!("{d}depth_body/transformer/"),
+                DEPTH,
+                false,
+                false,
+                false,
+            )?,
+            final_ln: (
+                s.f32(&format!("{d}depth_body/final_ln/scale"))?,
+                s.f32(&format!("{d}depth_body/final_ln/bias"))?,
+            ),
             to_logits: s.f32(&format!("{d}depth_body/to_logits/kernel"))?,
             to_logits_bias: s.f32(&format!("{d}depth_body/to_logits/bias"))?,
         };
-        ensure!(llm.embed.len() == config::VOCAB * TEMPORAL.model, "unexpected decoder embedding size");
+        ensure!(
+            llm.embed.len() == config::VOCAB * TEMPORAL.model,
+            "unexpected decoder embedding size"
+        );
         Ok(llm)
     }
 
@@ -315,9 +442,17 @@ impl<'a> Llm<'a> {
         let mut style = vec![0.0f32; config::STYLE_EMBED];
         for r in 0..config::STYLE_RVQ {
             let row = cond[r] as usize + r * config::STYLE_ROWS_PER_LEVEL;
-            ops::add_in_place(&mut style, &self.style_embed[row * config::STYLE_EMBED..(row + 1) * config::STYLE_EMBED]);
+            ops::add_in_place(
+                &mut style,
+                &self.style_embed[row * config::STYLE_EMBED..(row + 1) * config::STYLE_EMBED],
+            );
         }
-        let style = Mat::InOut { w: &self.style_adapter, inp: config::STYLE_EMBED, out: m }.apply(&style, None);
+        let style = Mat::InOut {
+            w: &self.style_adapter,
+            inp: config::STYLE_EMBED,
+            out: m,
+        }
+        .apply(&style, None);
         // Regular branch: mean of per-channel embeddings.
         let mut regular = vec![0.0f32; m];
         let mut offset = 0usize;
@@ -328,14 +463,25 @@ impl<'a> Llm<'a> {
         }
         let n = config::REGULAR_ROWS.len() as f32;
         // The two branches are averaged.
-        style.iter().zip(&regular).map(|(a, b)| 0.5 * (a + b / n)).collect()
+        style
+            .iter()
+            .zip(&regular)
+            .map(|(a, b)| 0.5 * (a + b / n))
+            .collect()
     }
 
     /// Runs the encoder on one frame; returns its output (the cross-attention source).
-    pub fn encode(&self, cond: &[i32; config::COND_CHANNELS], st: &mut State, mut trace: impl FnMut(&str, &[f32])) -> Vec<f32> {
+    pub fn encode(
+        &self,
+        cond: &[i32; config::COND_CHANNELS],
+        st: &mut State,
+        mut trace: impl FnMut(&str, &[f32]),
+    ) -> Vec<f32> {
         let mut x = self.embed_conditioning(cond);
         trace("enc_embed", &x);
-        self.encoder.forward(&mut x, None, &mut st.encoder, |n, v| trace(&format!("enc_{n}"), v));
+        self.encoder.forward(&mut x, None, &mut st.encoder, |n, v| {
+            trace(&format!("enc_{n}"), v)
+        });
         let y = ops::layer_norm(&x, &self.encoder_ln.0, &self.encoder_ln.1, config::NORM_EPS);
         trace("enc_out", &y);
         y
@@ -345,7 +491,10 @@ impl<'a> Llm<'a> {
         let m = TEMPORAL.model;
         let s = (m as f32).sqrt();
         let t = token as usize;
-        self.embed[t * m..(t + 1) * m].iter().map(|v| v * s).collect()
+        self.embed[t * m..(t + 1) * m]
+            .iter()
+            .map(|v| v * s)
+            .collect()
     }
 
     /// One frame: conditioning tokens in, 12 output tokens (full-vocabulary ids) out.
@@ -368,7 +517,10 @@ impl<'a> Llm<'a> {
             *v /= OUT_RVQ as f32;
         }
         trace("temporal_in", &x);
-        self.temporal.forward(&mut x, Some(&source), &mut st.temporal, |n, v| trace(&format!("tmp_{n}"), v));
+        self.temporal
+            .forward(&mut x, Some(&source), &mut st.temporal, |n, v| {
+                trace(&format!("tmp_{n}"), v)
+            });
         trace("temporal_out", &x);
 
         let tokens = self.depth_frame(&x, pick, &mut trace);
@@ -378,12 +530,25 @@ impl<'a> Llm<'a> {
     }
 
     /// The depth decoder: 12 RVQ tokens from one temporal output.
-    pub fn depth_frame(&self, temporal_out: &[f32], pick: &mut dyn Pick, mut trace: impl FnMut(&str, &[f32])) -> [i32; OUT_RVQ] {
+    pub fn depth_frame(
+        &self,
+        temporal_out: &[f32],
+        pick: &mut dyn Pick,
+        mut trace: impl FnMut(&str, &[f32]),
+    ) -> [i32; OUT_RVQ] {
         let mut st = StackState::new(DEPTH.layers);
         let mut input = temporal_out.to_vec();
         let mut tokens = [0i32; OUT_RVQ];
-        let adapter = Mat::InOut { w: &self.depth_adapter, inp: TEMPORAL.model, out: DEPTH.model };
-        let logits_mat = Mat::InOut { w: &self.to_logits, inp: DEPTH.model, out: config::VOCAB };
+        let adapter = Mat::InOut {
+            w: &self.depth_adapter,
+            inp: TEMPORAL.model,
+            out: DEPTH.model,
+        };
+        let logits_mat = Mat::InOut {
+            w: &self.to_logits,
+            inp: DEPTH.model,
+            out: config::VOCAB,
+        };
         for r in 0..OUT_RVQ {
             trace("dep_in:adapter", &input);
             let mut h = adapter.apply(&input, None);
@@ -395,7 +560,12 @@ impl<'a> Llm<'a> {
             let h = ops::layer_norm(&h, &self.final_ln.0, &self.final_ln.1, config::NORM_EPS);
             trace("dep_in:logits", &h);
             let lo = config::NUM_RESERVED_TOKENS + r * config::CODEBOOK_SIZE;
-            let mut logits = logits_mat.apply_rows(&h, lo, lo + config::CODEBOOK_SIZE, Some(&self.to_logits_bias));
+            let mut logits = logits_mat.apply_rows(
+                &h,
+                lo,
+                lo + config::CODEBOOK_SIZE,
+                Some(&self.to_logits_bias),
+            );
             for v in logits.iter_mut() {
                 *v = (*v / config::SOFT_CAP_LOGITS).tanh() * config::SOFT_CAP_LOGITS;
             }

@@ -31,7 +31,7 @@ pub struct GenerateArgs {
     /// A WAV track to accompany (any rate, mono or stereo).
     #[arg(long)]
     pub input_audio: Option<PathBuf>,
-    /// The part to play: drums, bass, chords, melody, ... (see `music-m roles`).
+    /// The part to play: bass, drums, other, bass+drums, bass+other, drums+other or bass+drums+other.
     #[arg(long)]
     pub role: Option<String>,
     /// Seconds of music; defaults to the input track's length, or 10 s.
@@ -76,37 +76,44 @@ impl DecodeThread {
         let (tx, rx_tok) = mpsc::channel::<Option<[i32; OUT_RVQ]>>();
         let (tx_pcm, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
-        let handle = std::thread::Builder::new().name("decoder".into()).spawn(move || -> Result<()> {
-            let mut s = Store::new();
-            let opened = s.add_file(&codec, "").and_then(|_| Decoder::load(&s, ""));
-            let mut dec = match opened {
-                Ok(d) => {
-                    ready_tx.send(Ok(())).ok();
-                    d
-                }
-                Err(e) => {
-                    ready_tx.send(Err(anyhow::anyhow!("{e:#}"))).ok();
-                    return Err(e);
-                }
-            };
-            for msg in rx_tok {
-                let Some(tokens) = msg else {
-                    dec.reset();
-                    // An empty frame marks where the new stream starts.
-                    if tx_pcm.send(Vec::new()).is_err() {
-                        break;
+        let handle =
+            std::thread::Builder::new()
+                .name("decoder".into())
+                .spawn(move || -> Result<()> {
+                    let mut s = Store::new();
+                    let opened = s.add_file(&codec, "").and_then(|_| Decoder::load(&s, ""));
+                    let mut dec = match opened {
+                        Ok(d) => {
+                            ready_tx.send(Ok(())).ok();
+                            d
+                        }
+                        Err(e) => {
+                            ready_tx.send(Err(anyhow::anyhow!("{e:#}"))).ok();
+                            return Err(e);
+                        }
+                    };
+                    for msg in rx_tok {
+                        let Some(tokens) = msg else {
+                            dec.reset();
+                            // An empty frame marks where the new stream starts.
+                            if tx_pcm.send(Vec::new()).is_err() {
+                                break;
+                            }
+                            continue;
+                        };
+                        let codes: Vec<i32> = tokens.iter().map(|&t| output_code(t)).collect();
+                        if tx_pcm.send(dec.step(&codes)).is_err() {
+                            break;
+                        }
                     }
-                    continue;
-                };
-                let codes: Vec<i32> = tokens.iter().map(|&t| output_code(t)).collect();
-                if tx_pcm.send(dec.step(&codes)).is_err() {
-                    break;
-                }
-            }
-            Ok(())
-        })?;
+                    Ok(())
+                })?;
         ready_rx.recv().context("decoder thread")??;
-        Ok(Self { tx: Some(tx), rx, handle: Some(handle) })
+        Ok(Self {
+            tx: Some(tx),
+            rx,
+            handle: Some(handle),
+        })
     }
 
     pub fn push(&self, tokens: [i32; OUT_RVQ]) {
@@ -124,7 +131,8 @@ impl DecodeThread {
         drop(self.tx.take());
         let out: Vec<Vec<f32>> = self.rx.iter().filter(|f| !f.is_empty()).collect();
         if let Some(h) = self.handle.take() {
-            h.join().map_err(|_| anyhow::anyhow!("decoder thread panicked"))??;
+            h.join()
+                .map_err(|_| anyhow::anyhow!("decoder thread panicked"))??;
         }
         Ok(out)
     }
@@ -135,7 +143,11 @@ pub fn read_wav(path: &Path) -> Result<(Vec<f32>, usize, usize)> {
 }
 
 /// Style tokens from text and audio prompts (equal-weight blend of embeddings).
-pub fn style_tokens(model: &Path, prompts: &[String], audio: &[PathBuf]) -> Result<[i32; STYLE_RVQ]> {
+pub fn style_tokens(
+    model: &Path,
+    prompts: &[String],
+    audio: &[PathBuf],
+) -> Result<[i32; STYLE_RVQ]> {
     let mut style = [MASKED; STYLE_RVQ];
     if prompts.is_empty() && audio.is_empty() {
         return Ok(style);
@@ -173,7 +185,9 @@ pub fn run(a: GenerateArgs) -> Result<()> {
     let t0 = Instant::now();
     let style = style_tokens(&a.model, &a.prompt, &a.style_audio)?;
     let role = match &a.role {
-        Some(r) => Some(config::role_index(r).with_context(|| format!("unknown role {r}; known: {}", config::ROLE_NAMES.join(", ")))?),
+        Some(r) => Some(config::role_index(r).with_context(|| {
+            format!("unknown role {r}; known: {}", config::ROLE_NAMES.join(", "))
+        })?),
         None => None,
     };
     let (codes, input) = match &a.input_audio {
@@ -195,7 +209,13 @@ pub fn run(a: GenerateArgs) -> Result<()> {
 
     let t = Instant::now();
     let mut eng = pollster::block_on(Engine::open(&a.model.join(&a.quant), a.seed))?;
-    println!("{} weights ({}) on {} in {:.1?}", a.quant, eng.format, eng.llm_adapter(), t.elapsed());
+    println!(
+        "{} weights ({}) on {} in {:.1?}",
+        a.quant,
+        eng.format,
+        eng.llm_adapter(),
+        t.elapsed()
+    );
     eng.style = style;
     eng.role = role;
     eng.set_settings(Settings {
@@ -210,7 +230,10 @@ pub fn run(a: GenerateArgs) -> Result<()> {
 
     let t = Instant::now();
     for f in 0..frames {
-        let inp = codes.as_ref().and_then(|c| c.get(f)).map(|c| &c[..config::IN_RVQ]);
+        let inp = codes
+            .as_ref()
+            .and_then(|c| c.get(f))
+            .map(|c| &c[..config::IN_RVQ]);
         let tokens = pollster::block_on(eng.step(inp))?;
         dec.push(tokens);
         if f % 25 == 24 {
@@ -220,9 +243,18 @@ pub fn run(a: GenerateArgs) -> Result<()> {
     let pcm: Vec<i16> = dec.finish()?.concat().into_iter().map(to_int16).collect();
     let el = t.elapsed().as_secs_f64();
     eprintln!();
-    println!("{frames} frames in {el:.1} s: {:.1} ms/frame, RTF {:.2}", el * 1000.0 / frames as f64, el / (frames as f64 * 0.04));
+    println!(
+        "{frames} frames in {el:.1} s: {:.1} ms/frame, RTF {:.2}",
+        el * 1000.0 / frames as f64,
+        el / (frames as f64 * 0.04)
+    );
 
-    let spec = hound::WavSpec { channels: 2, sample_rate: 48000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
     let mut w = hound::WavWriter::create(&a.out, spec)?;
     for (i, &s) in pcm.iter().enumerate() {
         let v = match (&input, a.mix) {
@@ -235,7 +267,11 @@ pub fn run(a: GenerateArgs) -> Result<()> {
         w.write_sample(v)?;
     }
     w.finalize()?;
-    println!("wrote {} ({:.1} s)", a.out.display(), pcm.len() as f32 / 96000.0);
+    println!(
+        "wrote {} ({:.1} s)",
+        a.out.display(),
+        pcm.len() as f32 / 96000.0
+    );
     Ok(())
 }
 
@@ -244,7 +280,9 @@ pub fn bench(model: &Path, quant: &str, frames: usize) -> Result<()> {
     eng.style = style_tokens(model, &["funk bass and drums".into()], &[])?;
     println!("{quant} ({}) on {}", eng.format, eng.llm_adapter());
     let codec = model.join("spectrostream/codec.safetensors");
-    let input: Vec<i32> = (0..config::IN_RVQ as i32).map(|i| (i * 131 + 7) % 1024).collect();
+    let input: Vec<i32> = (0..config::IN_RVQ as i32)
+        .map(|i| (i * 131 + 7) % 1024)
+        .collect();
     // Warm up.
     for _ in 0..10 {
         pollster::block_on(eng.step(Some(&input)))?;
@@ -303,9 +341,15 @@ pub fn bench(model: &Path, quant: &str, frames: usize) -> Result<()> {
     let both = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
     worker.join().ok();
     let gpu_busy = gpu_total * 1000.0 / frames as f64;
-    println!("transformer alone:        {alone:.1} ms/frame (RTF {:.2})", alone / 40.0);
+    println!(
+        "transformer alone:        {alone:.1} ms/frame (RTF {:.2})",
+        alone / 40.0
+    );
     println!("codec alone (CPU):        {codec_ms:.1} ms/frame (decoder + encoder)");
     println!("transformer, codec beside: {gpu_busy:.1} ms/frame");
-    println!("end to end:               {both:.1} ms/frame (RTF {:.2}, live needs < 1)", both / 40.0);
+    println!(
+        "end to end:               {both:.1} ms/frame (RTF {:.2}, live needs < 1)",
+        both / 40.0
+    );
     Ok(())
 }

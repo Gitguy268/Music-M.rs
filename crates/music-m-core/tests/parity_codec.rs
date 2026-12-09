@@ -22,7 +22,12 @@ fn npy_i32(p: PathBuf) -> Vec<i32> {
     if let Ok(v) = open().into_vec::<u32>() {
         return v.into_iter().map(|x| x as i32).collect();
     }
-    open().into_vec::<i64>().unwrap().into_iter().map(|x| x as i32).collect()
+    open()
+        .into_vec::<i64>()
+        .unwrap()
+        .into_iter()
+        .map(|x| x as i32)
+        .collect()
 }
 
 fn flat(frames: &[Frame]) -> Vec<f32> {
@@ -31,7 +36,11 @@ fn flat(frames: &[Frame]) -> Vec<f32> {
 
 fn max_abs(a: &[f32], b: &[f32]) -> (f32, f32) {
     assert_eq!(a.len(), b.len(), "length");
-    let d = a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+    let d = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max);
     (d, b.iter().map(|v| v.abs()).fold(0.0, f32::max))
 }
 
@@ -40,7 +49,9 @@ fn decoder_matches_mlx() {
     let g = root().join(".cache/golden");
     // MUSIC_M_CODEC: a converted codec.safetensors (f16 kernels) instead of Google's f32 file.
     let converted = std::env::var("MUSIC_M_CODEC").ok().map(PathBuf::from);
-    let w = converted.clone().unwrap_or(root().join(".cache/google-mrt3/resources/spectrostream/decoder.safetensors"));
+    let w = converted
+        .clone()
+        .unwrap_or(root().join(".cache/google-mrt3/resources/spectrostream/decoder.safetensors"));
     if !g.join("ss_dec_wave.npy").exists() || !w.exists() {
         eprintln!("skipped: golden data or weights missing");
         return;
@@ -62,7 +73,11 @@ fn decoder_matches_mlx() {
             let mut seen = Vec::new();
             let spec = dec.spectrogram(c, |name, fr| seen.push((name.to_string(), flat(fr))));
             for (name, got) in &seen {
-                let key = if name == "embed" { format!("ss_f{f}_embed.npy") } else { format!("ss_f{f}_{name}.npy") };
+                let key = if name == "embed" {
+                    format!("ss_f{f}_embed.npy")
+                } else {
+                    format!("ss_f{f}_{name}.npy")
+                };
                 let want = npy(g.join(key));
                 let (d, s) = max_abs(got, &want);
                 eprintln!("frame {f} {name:6} max|diff| {d:.3e} (max |x| {s:.2})");
@@ -76,11 +91,17 @@ fn decoder_matches_mlx() {
     }
     // A reset decoder must give the same waveform again.
     dec.reset();
-    let again: Vec<f32> = (0..n).flat_map(|f| dec.step(&codes[f * 12..(f + 1) * 12])).collect();
+    let again: Vec<f32> = (0..n)
+        .flat_map(|f| dec.step(&codes[f * 12..(f + 1) * 12]))
+        .collect();
     assert_eq!(again, wave, "reset decoder differs from a fresh one");
     let want = npy(g.join("ss_dec_wave.npy"));
     let (d, s) = max_abs(&wave, &want);
-    let noise: f64 = wave.iter().zip(&want).map(|(a, b)| ((a - b) as f64).powi(2)).sum();
+    let noise: f64 = wave
+        .iter()
+        .zip(&want)
+        .map(|(a, b)| ((a - b) as f64).powi(2))
+        .sum();
     let signal: f64 = want.iter().map(|b| (*b as f64).powi(2)).sum();
     let snr = 10.0 * (signal / noise.max(1e-30)).log10();
     eprintln!("waveform max|diff| {d:.3e} (max {s:.3}), SNR {snr:.1} dB");
@@ -103,8 +124,12 @@ fn encoder_matches_mlx() {
             ""
         }
         None => {
-            store.add_file(&dir.join("encoder.safetensors"), "").unwrap();
-            store.add_file(&dir.join("decoder.safetensors"), "").unwrap(); // holds params/quantizer/embedding too
+            store
+                .add_file(&dir.join("encoder.safetensors"), "")
+                .unwrap();
+            store
+                .add_file(&dir.join("decoder.safetensors"), "")
+                .unwrap(); // holds params/quantizer/embedding too
             "params/"
         }
     };
@@ -120,7 +145,11 @@ fn encoder_matches_mlx() {
     {
         let mut e2 = music_m_core::encoder::Encoder::load(&store, prefix, 12).unwrap();
         let spec: Vec<_> = (0..stft.len() / 1920)
-            .map(|i| Frame { f: 480, c: 4, v: stft[i * 1920..(i + 1) * 1920].to_vec() })
+            .map(|i| Frame {
+                f: 480,
+                c: 4,
+                v: stft[i * 1920..(i + 1) * 1920].to_vec(),
+            })
             .collect();
         let emb: Vec<f32> = e2.embed_frames(&spec).concat();
         let (d, s) = max_abs(&emb, &npy(g.join("ss_enc_embed.npy")));

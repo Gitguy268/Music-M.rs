@@ -30,3 +30,10 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[workspace.lints.clippy]
+# Index loops read better than zips in the numeric code, and kernels take many arguments.
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+chunks_exact_to_as_chunks = "allow"
+manual_is_multiple_of = "allow"

@@ -1,0 +1,34 @@
+Music-M.rs
+Copyright 2026 Lucas Van De Weerd
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project ports Google's Magenta RealTime 3 to Rust. It follows these
+Apache-2.0 projects, whose model code it translates:
+
+  Magenta RealTime (magenta/magenta-realtime), Copyright 2025-2026 Google LLC,
+  Apache License 2.0: magenta_rt/mlx (depthformer, transformer, system,
+  spectrostream modeling), musiccoca.py and the numpy-compatible sampler.
+
+  sequence-layers (google/sequence-layers), Copyright Google LLC,
+  Apache License 2.0: streaming convolution, transposed convolution and STFT
+  layers.
+
+  resampy (bmcfee/resampy), ISC License, Copyright (c) 2016 Brian McFee:
+  the kaiser_best filter design and interpolation (src/resample.rs).
+
+  SentencePiece (google/sentencepiece), Apache License 2.0, Copyright Google
+  LLC: the unigram tokenizer and nmt_nfkc normalization (src/spm.rs).
+
+Model weights are not part of this repository. The weights published at
+huggingface.co/Lucasgitguy-co/Music-M.rs are converted from
+google/magenta-realtime-3, Copyright 2026 Google LLC, licensed under Creative
+Commons Attribution 4.0 International and Google's terms of use, which are
+repeated on that model card. The MusicCoCa files there are Google's, unchanged.
+
+Other ports looked at while planning, for ideas only (no code taken):
+blanchon's Magenta RealTime 2 ONNX export, audio-cpp's GGUF build and the
+magenta-community PyTorch port of Magenta RealTime 3.
+
+Rust crates used are listed in Cargo.lock; all are MIT, Apache-2.0, BSD,
+Zlib, ISC or Unicode licensed.

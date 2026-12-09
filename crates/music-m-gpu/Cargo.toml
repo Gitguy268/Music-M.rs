@@ -22,3 +22,6 @@ pollster = "0.4"
 [dev-dependencies]
 npyz.workspace = true
 pollster = "0.4"
+
+[lints]
+workspace = true
