@@ -324,6 +324,8 @@ pub struct Decoder<'a> {
     groups: [Group<'a>; 2],
     istft: Istft,
     frames_seen: usize,
+    /// Decode only one stereo half (0 left, 1 right); the other channel is silent.
+    half: Option<usize>,
 }
 
 /// Name prefix of the SpectroStream decoder in Google's checkpoint.
@@ -382,10 +384,22 @@ impl<'a> Decoder<'a> {
             groups: [group()?, group()?],
             istft: Istft::new(),
             frames_seen: 0,
+            half: None,
         })
     }
 
     /// Sets how the transposed convolutions index their kernels (testing aid).
+    /// Decodes only the left (0) or right (1) channel, about half the work;
+    /// two decoders, one per half, together give the stereo output.
+    pub fn set_half(&mut self, half: Option<usize>) {
+        self.half = half;
+        self.istft.channels = match half {
+            Some(0) => [true, false],
+            Some(_) => [false, true],
+            None => [true, true],
+        };
+    }
+
     pub fn set_flip(&mut self, flip: bool) {
         for b in std::iter::once(&mut self.block0).chain(self.groups.iter_mut().flat_map(|g| g.blocks.iter_mut())) {
             if let Some(u) = &mut b.up {
@@ -441,13 +455,28 @@ impl<'a> Decoder<'a> {
             group.out_conv.step(&elu(&part))
         };
         let [g0, g1] = &mut self.groups;
-        #[cfg(not(target_arch = "wasm32"))]
-        let halves = {
-            let (a, b) = rayon::join(|| run(0, g0), || run(1, g1));
-            [a, b]
+        let silent = |like: &[Frame]| like.iter().map(|f| Frame::zeros(f.f, f.c)).collect::<Vec<_>>();
+        let halves = match self.half {
+            Some(0) => {
+                let a = run(0, g0);
+                let b = silent(&a);
+                [a, b]
+            }
+            Some(_) => {
+                let b = run(1, g1);
+                let a = silent(&b);
+                [a, b]
+            }
+            None => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let (a, b) = rayon::join(|| run(0, g0), || run(1, g1));
+                    [a, b]
+                }
+                #[cfg(target_arch = "wasm32")]
+                [run(0, g0), run(1, g1)]
+            }
         };
-        #[cfg(target_arch = "wasm32")]
-        let halves = [run(0, g0), run(1, g1)];
         // Concatenate the two halves' channels: [480][4].
         let out: Vec<Frame> = (0..halves[0].len())
             .map(|t| {
@@ -487,9 +516,10 @@ impl<'a> Decoder<'a> {
 /// causal overlap-add. Input `[480 bins][re_l, im_l, re_r, im_r]`.
 struct Istft {
     window: Vec<f32>,
-    cos: Vec<f32>,
-    sin: Vec<f32>,
+    fft: std::sync::Arc<dyn rustfft::Fft<f32>>,
     tail: [Vec<f32>; 2],
+    /// Channels to synthesize (the other gives silence).
+    channels: [bool; 2],
 }
 
 const N_FFT: usize = 960;
@@ -505,28 +535,31 @@ impl Istft {
                 if denom == 0.0 { 0.0 } else { (hann[n] / denom) as f32 }
             })
             .collect();
-        let cos = (0..N_FFT).map(|k| (2.0 * std::f64::consts::PI * k as f64 / N_FFT as f64).cos() as f32).collect();
-        let sin = (0..N_FFT).map(|k| (2.0 * std::f64::consts::PI * k as f64 / N_FFT as f64).sin() as f32).collect();
-        Self { window, cos, sin, tail: [vec![0.0; HOP], vec![0.0; HOP]] }
+        let fft = rustfft::FftPlanner::new().plan_fft_inverse(N_FFT);
+        Self { window, fft, tail: [vec![0.0; HOP], vec![0.0; HOP]], channels: [true, true] }
     }
 
     /// One spectrogram frame in, 480 interleaved stereo samples out.
     fn step(&mut self, fr: &Frame, valid: bool) -> Vec<f32> {
+        use rustfft::num_complex::Complex;
         let mut out = vec![0.0f32; HOP * 2];
+        let mut buf = vec![Complex::new(0.0f32, 0.0); N_FFT];
         for ch in 0..2 {
             let mut frame = vec![0.0f32; N_FFT];
-            if valid {
-                // irfft of bins 0..480 (bin 480, Nyquist, is zero).
-                for (n, s) in frame.iter_mut().enumerate() {
-                    let mut acc = 0.0f64;
-                    for k in 0..480 {
-                        let re = fr.v[k * 4 + ch * 2] as f64;
-                        let im = fr.v[k * 4 + ch * 2 + 1] as f64;
-                        let idx = (k * n) % N_FFT;
-                        let w = if k == 0 { 1.0 } else { 2.0 };
-                        acc += w * (re * self.cos[idx] as f64 - im * self.sin[idx] as f64);
+            if valid && self.channels[ch] {
+                // irfft of bins 0..480 (bin 480, Nyquist, is zero): fill the Hermitian spectrum.
+                buf.iter_mut().for_each(|c| *c = Complex::new(0.0, 0.0));
+                for k in 0..480 {
+                    let c = Complex::new(fr.v[k * 4 + ch * 2], fr.v[k * 4 + ch * 2 + 1]);
+                    buf[k] = c;
+                    if k > 0 {
+                        buf[N_FFT - k] = c.conj();
                     }
-                    *s = (acc / N_FFT as f64) as f32 * self.window[n];
+                }
+                buf[0].im = 0.0;
+                self.fft.process(&mut buf);
+                for (n, s) in frame.iter_mut().enumerate() {
+                    *s = buf[n].re / N_FFT as f32 * self.window[n];
                 }
             }
             for i in 0..HOP {

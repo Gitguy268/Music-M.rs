@@ -28,6 +28,12 @@ pub fn l2_normalize(v: &[f32]) -> Vec<f32> {
 }
 
 impl MusicCoca {
+    /// From files held in memory (the browser). The mapper and the audio
+    /// path's two graphs are optional.
+    pub fn from_blobs(spm: &[u8], text: Blob, quantizer: Blob, mapper: Option<Blob>, preprocessor: Option<Blob>, music: Option<Blob>) -> Result<Self> {
+        Ok(Self { spm: Spm::from_bytes(spm)?, text, quantizer, mapper, preprocessor, music })
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(dir: &std::path::Path) -> Result<Self> {
         let map = |name: &str| -> Result<Blob> {

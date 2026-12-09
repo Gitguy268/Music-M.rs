@@ -37,7 +37,7 @@ enum Cmd {
         #[arg(long)]
         imatrix: Option<PathBuf>,
         /// Largest shard in bytes.
-        #[arg(long, default_value_t = 1_900_000_000)]
+        #[arg(long, default_value_t = 500_000_000)]
         shard_bytes: usize,
     },
     /// Make music: text and/or audio style, optionally accompanying an input track.
@@ -106,6 +106,13 @@ fn convert_cmd(from: &Path, to: &Path, format: &str, name: Option<String>, imatr
     for (folder, fmt) in formats {
         let dir = to.join(&folder);
         std::fs::create_dir_all(&dir)?;
+        // Old shards would be mixed in with the new ones.
+        for e in std::fs::read_dir(&dir)?.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("model") && (n.ends_with(".safetensors") || n.ends_with(".index.json")) || n.starts_with("._model") {
+                std::fs::remove_file(e.path())?;
+            }
+        }
         let t = std::time::Instant::now();
         let meta = HashMap::from([("format".to_string(), fmt.spec.clone()), ("source".to_string(), "google/magenta-realtime-3 mrt3_base".to_string())]);
         let mut w = ShardWriter::new(&dir, "model", shard_bytes, meta);
@@ -119,6 +126,7 @@ fn convert_cmd(from: &Path, to: &Path, format: &str, name: Option<String>, imatr
             "base_model": "google/magenta-realtime-3",
             "variant": "mrt3_base",
             "format": fmt.spec,
+            "imatrix": imatrix.is_some(),
             "block_size": convert::BLOCK,
             "files": files,
             "vocab_size": music_m_core::config::VOCAB,

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music-M.rs</title>
+<meta name="description" content="Magenta RealTime 3 in your browser tab: Rust, WebGPU, no server.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.svg" alt="" width="40" height="40">
+    <div>
+      <h1>Music-M.rs</h1>
+      <p>Google's Magenta RealTime 3, rebuilt in Rust, running on your GPU in this tab. Nothing is uploaded.</p>
+    </div>
+  </header>
+
+  <section id="load">
+    <label>Weights
+      <select id="quant">
+        <option value="q4">q4, 1.4 GB (fastest)</option>
+        <option value="q8">q8, 2.4 GB</option>
+        <option value="f16">f16, 4.6 GB (closest to the original)</option>
+      </select>
+    </label>
+    <label class="wide">From <input id="base" spellcheck="false"></label>
+    <button id="loadBtn">Load model</button>
+    <p class="hint">The first load downloads the weights plus 0.6 GB for text prompts; after that they come from the browser cache.</p>
+  </section>
+
+  <section id="make" hidden>
+    <label class="wide">Style <input id="prompt" value="funky bass and drums" spellcheck="false"></label>
+    <label>Part
+      <select id="role"><option value="">any</option></select>
+    </label>
+    <label>Seconds <input id="seconds" type="number" min="1" max="600" value="15"></label>
+    <label class="wide">Play along with <input id="track" type="file" accept="audio/*"></label>
+    <details>
+      <summary>Sampling and guidance</summary>
+      <div class="grid">
+        <label>Temperature <input id="temperature" type="number" step="0.05" value="1.0"></label>
+        <label>Top k <input id="top_k" type="number" value="30"></label>
+        <label>Style guidance <input id="cfg_musiccoca" type="number" step="0.1" value="1.4"></label>
+        <label>Audio guidance <input id="cfg_audio" type="number" step="0.1" value="0.6"></label>
+        <label>Part guidance <input id="cfg_role" type="number" step="0.1" value="3.6"></label>
+        <label>Seed <input id="seed" type="number" value="42"></label>
+      </div>
+    </details>
+    <div class="row">
+      <button id="goBtn">Make music</button>
+      <button id="stopBtn" disabled>Stop</button>
+      <label class="check"><input id="mix" type="checkbox" checked> Mix in the track</label>
+    </div>
+  </section>
+
+  <section id="out">
+    <div id="bar"><div></div></div>
+    <p id="status">WebGPU is needed (Chrome, Edge, Safari 26 or Firefox 141 and later).</p>
+    <audio id="player" controls hidden></audio>
+    <a id="save" hidden download="music-m.wav">Save WAV</a>
+  </section>
+
+  <footer>
+    <a href="https://github.com/Gitguy268/Music-M.rs">Source (Apache-2.0)</a> ·
+    <a href="https://huggingface.co/Lucasgitguy-co/Music-M.rs">Weights (CC-BY-4.0)</a> ·
+    Based on <a href="https://huggingface.co/google/magenta-realtime-3">google/magenta-realtime-3</a>; see its terms of use.
+  </footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

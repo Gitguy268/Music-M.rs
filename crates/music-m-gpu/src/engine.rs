@@ -2,13 +2,19 @@
 //! 12 tokens per 40 ms frame out. Decoding the tokens to audio is up to the
 //! caller (the CPU SpectroStream decoder), so it can run beside the GPU.
 
-use crate::gpu::Gpu;
-use crate::llm::{GpuLlm, Loader};
-use anyhow::{Context, Result};
+use crate::llm::GpuLlm;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{gpu::Gpu, llm::Loader};
+#[cfg(not(target_arch = "wasm32"))]
+use anyhow::Context;
+use anyhow::Result;
 use music_m_core::config::{self, MASKED, OUT_RVQ, STYLE_RVQ, Settings};
 use music_m_core::sample::Sampler;
+#[cfg(not(target_arch = "wasm32"))]
 use music_m_core::store::Store;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 pub struct Engine {
@@ -22,8 +28,17 @@ pub struct Engine {
     pub format: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The safetensors files of one weights folder, shards in order, without macOS `._` files.
 pub fn weight_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    // config.json lists the shards; fall back to every .safetensors file.
+    if let Some(files) = std::fs::read_to_string(dir.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["files"].as_array().cloned())
+    {
+        return Ok(files.iter().filter_map(|f| f.as_str()).map(|f| dir.join(f)).collect());
+    }
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .with_context(|| format!("read {}", dir.display()))?
         .filter_map(|e| e.ok())
@@ -39,6 +54,7 @@ pub fn weight_files(dir: &Path) -> Result<Vec<PathBuf>> {
 
 impl Engine {
     /// Loads one weights folder (`f16/`, `q8/` or `q4/`), shard by shard.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn open(dir: &Path, seed: u64) -> Result<Self> {
         let gpu = Arc::new(Gpu::new().await?);
         let mut ld = Loader::new(gpu);

@@ -74,3 +74,38 @@ weighting added about 1 point.
 
 The f16 gate (95% or more) passes. Only q4 runs live on this Mac. q8 is just
 over real time and f16 is not live.
+
+## 2026-12-09 (night): live natively, wasm + WebGPU in the browser
+
+Gates re-run at 80 frames (teacher-forced, GPU, M4):
+
+| weights | logits max abs diff | rms | token agreement | free-running identical to MLX |
+| --- | --- | --- | --- | --- |
+| f16 | 0.031 | 0.0026 | 960/960 (100%) | all 80 frames |
+| q8 | 0.69 | 0.099 | 930/960 (96.9%) | 0 frames |
+| q4 (`q4,dep=q8,embed=q8`, imatrix) | 5.1 | 0.54 | 833/960 (86.8%) | 0 frames |
+
+Codec, converted f16 kernels, against MLX f32: decoder SNR 69.5 dB, encoder
+969/972 codes. Google's f32 files: 91.7 dB and 972/972.
+
+The CPU codec now runs each convolution tap as one strided gemm (Accelerate's
+cblas_sgemm on macOS, matrixmultiply elsewhere and in wasm), and the ISTFT uses
+rustfft. Decoder 170 to 11.0 ms/frame, encoder 9.5 ms/frame.
+
+`music-m bench --quant q4 --frames 150`: transformer alone 34.0 ms/frame;
+codec alone 23.6 ms (decoder plus live encoder); transformer with the codec
+running beside it 34.7 ms; end to end 34.9 ms/frame, RTF 0.87. Live on the M4.
+
+MusicCoCa similarity of 10 s generations (seed 7) to their own prompt and two
+other prompts (`music-m score`):
+
+| prompt | f16 | q8 | q4 | highest other prompt (q4) |
+| --- | --- | --- | --- | --- |
+| funky bass and drums | 0.406 | 0.386 | 0.386 | 0.063 |
+| ambient piano | 0.244 | 0.246 | 0.217 | 0.090 |
+| heavy metal guitar | 0.213 | 0.357 | 0.302 | 0.087 |
+
+Browser (`web/`, Playwright Chromium with WebGPU, q4): GPU worker 35 ms/frame,
+two codec workers (left and right channel, wasm SIMD) 62 ms/frame each, so
+about 62 ms/frame steady (RTF 1.55). An 8 s piece took 17.4 s including the
+text prompt. Output scored 0.395 to its prompt, 0.048 to "ambient piano".

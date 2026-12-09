@@ -1,0 +1,28 @@
+:root { color-scheme: light dark; --bg: #f6f5f2; --fg: #1d1c1a; --mut: #6b6862; --line: #d9d6cf; --acc: #c2410c; --card: #fff; }
+@media (prefers-color-scheme: dark) { :root { --bg: #151413; --fg: #ecebe8; --mut: #9a968e; --line: #34312d; --acc: #fb923c; --card: #1d1c1a; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 20px 48px; }
+header { display: flex; gap: 14px; align-items: center; margin-bottom: 20px; }
+h1 { font-size: 24px; margin: 0; letter-spacing: -0.01em; }
+header p, .hint, footer { color: var(--mut); margin: 2px 0 0; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 14px; display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--mut); }
+label.wide { flex: 1 1 100%; }
+label.check { flex-direction: row; align-items: center; color: var(--fg); }
+input, select, button { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+input[type=number] { width: 7em; }
+button { background: var(--acc); color: #fff; border: 0; padding: 8px 16px; font-weight: 600; cursor: pointer; }
+button:disabled { opacity: 0.45; cursor: default; }
+#stopBtn { background: var(--line); color: var(--fg); }
+details { flex: 1 1 100%; }
+summary { cursor: pointer; color: var(--mut); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
+.row { display: flex; gap: 10px; align-items: center; flex: 1 1 100%; }
+#out { flex-direction: column; align-items: stretch; }
+#bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+#bar div { height: 100%; width: 0; background: var(--acc); transition: width 0.2s; }
+#status { margin: 0; font-variant-numeric: tabular-nums; }
+audio { width: 100%; }
+a { color: var(--acc); }
+footer { font-size: 13px; margin-top: 18px; }

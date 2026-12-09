@@ -1,6 +1,8 @@
 //! Read-only access to tensors in one or more safetensors files.
 
-use anyhow::{Context, Result, anyhow, bail};
+#[cfg(not(target_arch = "wasm32"))]
+use anyhow::Context;
+use anyhow::{Result, anyhow, bail};
 use std::borrow::Cow;
 use std::collections::HashMap;
 

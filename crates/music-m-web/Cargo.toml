@@ -1,0 +1,20 @@
+[package]
+name = "music-m-web"
+description = "Magenta RealTime 3 in the browser: WebGPU transformer, wasm codec and MusicCoCa."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow.workspace = true
+music-m-core = { path = "../music-m-core" }
+music-m-gpu = { path = "../music-m-gpu" }
+serde_json.workspace = true
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
