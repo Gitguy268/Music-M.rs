@@ -10,4 +10,5 @@ pub mod resample;
 pub mod sample;
 pub mod spm;
 pub mod store;
+pub mod system;
 pub mod tflite;

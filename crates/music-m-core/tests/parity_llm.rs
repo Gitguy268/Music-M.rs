@@ -36,6 +36,7 @@ fn npy_i64(p: &PathBuf) -> Vec<i64> {
     let f = npyz::NpyFile::new(std::fs::File::open(p).unwrap()).unwrap();
     match f.dtype() {
         npyz::DType::Plain(t) if t.size_field() == 4 => f.into_vec::<i32>().unwrap().into_iter().map(i64::from).collect(),
+        npyz::DType::Plain(t) if t.size_field() == 2 => f.into_vec::<i16>().unwrap().into_iter().map(i64::from).collect(),
         _ => f.into_vec::<i64>().unwrap(),
     }
 }
@@ -144,4 +145,45 @@ fn sampled_tokens_match_mlx() {
     let total = n * OUT_RVQ;
     eprintln!("{same}/{total} sampled tokens equal");
     assert_eq!(same, total, "sampled tokens differ from MLX");
+}
+
+/// The whole system (LLM + sampler + SpectroStream decoder + int16) against
+/// upstream's 25-frame output.
+#[test]
+fn system_audio_matches_mlx() {
+    let codec = root().join(".cache/google-mrt3/resources/spectrostream/decoder.safetensors");
+    let (Some(g), Some(ckpt)) = (golden(), ckpt()) else {
+        eprintln!("skipped: golden data or checkpoint missing");
+        return;
+    };
+    if !g.join("llm_audio.npy").exists() || !codec.exists() {
+        eprintln!("skipped: golden data or weights missing");
+        return;
+    }
+    let mut ls = Store::new();
+    ls.add_file(&ckpt, "").unwrap();
+    let mut cs = Store::new();
+    cs.add_file(&codec, "").unwrap();
+    let mut g2 = music_m_core::system::Generator::new(&ls, music_m_core::llm::CKPT_PREFIX, &cs, "params/", 42).unwrap();
+    let style: Vec<i64> = npy_i64(&g.join("coca_text0_tokens.npy"));
+    for i in 0..12 {
+        g2.style[i] = style[i] as i32;
+    }
+    g2.role = music_m_core::config::role_index("bass");
+    let codes = npy_i64(&g.join("ss_codes.npy"));
+    let n = std::env::var("MUSIC_M_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(25usize);
+    let mut pcm = Vec::new();
+    let t = std::time::Instant::now();
+    for f in 0..n {
+        let input: Vec<i32> = codes[f * 12..f * 12 + 8].iter().map(|&c| c as i32).collect();
+        pcm.extend(g2.step(Some(&input)).1);
+    }
+    eprintln!("{n} frames in {:.2?}", t.elapsed());
+    let want = npy_i64(&g.join("llm_audio.npy"));
+    let mut worst = 0i64;
+    for (a, b) in pcm.iter().zip(&want[..pcm.len()]) {
+        worst = worst.max((*a as i64 - b).abs());
+    }
+    eprintln!("system int16 max|diff| {worst} over {} samples", pcm.len());
+    assert!(worst <= 2, "int16 output differs by {worst}");
 }
