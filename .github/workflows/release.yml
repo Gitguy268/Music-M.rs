@@ -43,7 +43,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@0.2.129
-      - run: tools/build_web.sh
+      - run: bash tools/build_web.sh
       - run: cp LICENSE NOTICE web/ && cd web && zip -qr ../music-m-web.zip .
       - uses: actions/upload-artifact@v7
         with:
