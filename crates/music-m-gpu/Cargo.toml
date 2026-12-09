@@ -1,0 +1,18 @@
+[package]
+name = "music-m-gpu"
+description = "Magenta RealTime 3 on the GPU through wgpu (Metal, Vulkan, DX12, WebGPU)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck = { workspace = true, features = ["derive"] }
+half.workspace = true
+music-m-core = { path = "../music-m-core" }
+wgpu = "31"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "0.4"
