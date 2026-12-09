@@ -64,12 +64,14 @@ impl<'a> Ffn<'a> {
         })
     }
 
-    fn forward(&self, x: &mut [f32], d: &Dims) {
+    fn forward(&self, x: &mut [f32], d: &Dims, trace: &mut dyn FnMut(&str, &[f32])) {
         let h = ops::rms_norm(x, &self.pre_norm, config::NORM_EPS);
+        trace("in:ff.w1", &h);
         let mut a = Mat::InOut { w: &self.w1, inp: d.model, out: d.hidden }.apply(&h, Some(&self.b1));
         for v in a.iter_mut() {
             *v = ops::gelu_tanh(*v);
         }
+        trace("in:ff.w2", &a);
         let y = Mat::InOut { w: &self.w2, inp: d.hidden, out: d.model }.apply(&a, Some(&self.b2));
         let y = ops::rms_norm(&y, &self.post_norm, config::NORM_EPS);
         ops::add_in_place(x, &y);
@@ -96,7 +98,7 @@ struct AttendCfg {
 impl<'a> Attention<'a> {
     /// Projects queries from `x_norm` and keys/values from `kv_src`, attends
     /// over the cache plus the current entry, and returns the residual input.
-    fn attend(&self, x_norm: &[f32], kv_src: &[f32], cache: &mut KvCache, cfg: AttendCfg) -> Vec<f32> {
+    fn attend(&self, x_norm: &[f32], kv_src: &[f32], cache: &mut KvCache, cfg: AttendCfg, trace: &mut dyn FnMut(&str, &[f32])) -> Vec<f32> {
         let d = cfg.dims;
         let width = d.heads * d.head_dim;
         let mut q = Mat::InOut { w: &self.q, inp: d.model, out: width }.apply(x_norm, None);
@@ -159,14 +161,22 @@ impl<'a> Attention<'a> {
             cache.entries.pop_front();
         }
         cache.time += 1;
+        trace("in:o", &ctx);
         // Output projection kernel is [d, n, h]: [out, in].
         Mat::OutIn { w: &self.o, inp: width, out: d.model }.apply(&ctx, None)
     }
 
     /// Residual self- (or cross-) attention sublayer.
-    fn forward(&self, x: &mut [f32], source: Option<&[f32]>, cache: &mut KvCache, cfg: AttendCfg) {
+    fn forward(&self, x: &mut [f32], source: Option<&[f32]>, cache: &mut KvCache, cfg: AttendCfg, trace: &mut dyn FnMut(&str, &[f32])) {
         let h = ops::rms_norm(x, &self.pre_norm, config::NORM_EPS);
-        let y = self.attend(&h, source.unwrap_or(&h), cache, cfg);
+        match source {
+            None => trace("in:qkv", &h),
+            Some(src) => {
+                trace("in:q", &h);
+                trace("in:kv", src);
+            }
+        }
+        let y = self.attend(&h, source.unwrap_or(&h), cache, cfg, trace);
         let y = ops::rms_norm(&y, &self.post_norm, config::NORM_EPS);
         ops::add_in_place(x, &y);
     }
@@ -217,13 +227,17 @@ impl<'a> Stack<'a> {
 
     fn forward(&self, x: &mut [f32], source: Option<&[f32]>, st: &mut StackState, mut trace: impl FnMut(&str, &[f32])) {
         for (i, b) in self.blocks.iter().enumerate() {
-            b.self_attn.forward(x, None, &mut st.self_kv[i], AttendCfg { dims: self.dims, dad: self.dad });
+            b.self_attn.forward(x, None, &mut st.self_kv[i], AttendCfg { dims: self.dims, dad: self.dad }, &mut |n, v| {
+                trace(&n.replace("in:", &format!("in:{i}.sa.")), v)
+            });
             trace(&format!("block{i}_sub0"), x);
             if let Some(c) = &b.cross_attn {
-                c.forward(x, source, &mut st.cross_kv[i], AttendCfg { dims: self.dims, dad: false });
+                c.forward(x, source, &mut st.cross_kv[i], AttendCfg { dims: self.dims, dad: false }, &mut |n, v| {
+                    trace(&n.replace("in:", &format!("in:{i}.ca.")), v)
+                });
                 trace(&format!("block{i}_sub1"), x);
             }
-            b.ffn.forward(x, &self.dims);
+            b.ffn.forward(x, &self.dims, &mut |n, v| trace(&n.replace("in:ff", &format!("in:{i}.ff")), v));
             trace(&format!("block{i}"), x);
         }
     }
@@ -371,9 +385,15 @@ impl<'a> Llm<'a> {
         let adapter = Mat::InOut { w: &self.depth_adapter, inp: TEMPORAL.model, out: DEPTH.model };
         let logits_mat = Mat::InOut { w: &self.to_logits, inp: DEPTH.model, out: config::VOCAB };
         for r in 0..OUT_RVQ {
+            trace("dep_in:adapter", &input);
             let mut h = adapter.apply(&input, None);
-            self.depth.forward(&mut h, None, &mut st, |_, _| {});
+            self.depth.forward(&mut h, None, &mut st, |n, v| {
+                if n.starts_with("in:") {
+                    trace(&format!("dep_{n}"), v)
+                }
+            });
             let h = ops::layer_norm(&h, &self.final_ln.0, &self.final_ln.1, config::NORM_EPS);
+            trace("dep_in:logits", &h);
             let lo = config::NUM_RESERVED_TOKENS + r * config::CODEBOOK_SIZE;
             let mut logits = logits_mat.apply_rows(&h, lo, lo + config::CODEBOOK_SIZE, Some(&self.to_logits_bias));
             for v in logits.iter_mut() {

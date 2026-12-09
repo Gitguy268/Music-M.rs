@@ -44,3 +44,33 @@ Working notes for the Music-M.rs build. Newest first.
 - Facts: the exported upstream model runs at batch 1; the CFG scales are
   conditioning tokens, not extra passes. Temporal self-attention applies
   distance-aware weighting `1 - max(0, 0.999 - 0.9^d)` at inference.
+
+## 2026-12-09 (evening): GPU transformer
+
+`crates/music-m-gpu` runs the whole transformer step on wgpu: one compute pass per
+40 ms frame (about a thousand dispatches), top-k sampling on the GPU, one 48-byte
+readback. The test is `cargo test --release -p music-m-gpu --test parity_gpu`,
+which is teacher-forced: the reference tokens are fed in through `forced`, and the
+GPU logits and would-be samples are compared with MLX f32. It then also runs
+free and measures speed. M4, 10 GPU cores, 20 frames:
+
+| weights | size | logits max abs diff | rms | token agreement | ms/frame | RTF |
+| --- | --- | --- | --- | --- | --- | --- |
+| f16 | 4.6 GB | 0.021 | 0.0024 | 120/120 (100%) over 10 frames | 70.4 | 1.76 |
+| q8 | 2.4 GB | 0.49 | 0.085 | 234/240 (97.5%) | 43.6 | 1.09 |
+| q4 (all matrices) | 1.35 GB | 10.2 | 1.42 | 151/240 (62.9%) | 28.9 | 0.72 |
+| q4, depth + embed q8, imatrix | 1.42 GB | 3.5 | 0.46 | 214/240 (89.2%) | 33.6 | 0.84 |
+
+The last row is what `q4/` now holds:
+`music-m convert --format q4,dep=q8,embed=q8 --name q4 --imatrix imatrix.safetensors`.
+`music-m calibrate` writes the importance file in about a minute: it holds mean
+squared inputs per column for the 136 matrices, from three 50-frame settings
+(text only, text + audio, role).
+
+Probes (20 frames, depth + embed q8): encoder q4 with temporal q8 gave 94.2%, and
+temporal q4 with encoder q8 gave 88.8%, so the temporal decoder is the most
+sensitive part. Least-squares scale refit alone did not help (87.1%). Importance
+weighting added about 1 point.
+
+The f16 gate (95% or more) passes. Only q4 runs live on this Mac. q8 is just
+over real time and f16 is not live.

@@ -1,0 +1,21 @@
+[package]
+name = "music-m"
+description = "Magenta RealTime 3 in Rust: generate, convert, serve and benchmark."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "music-m"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+music-m-core = { path = "../music-m-core" }
+serde_json.workspace = true
+hound = "3"
+safetensors.workspace = true
+bytemuck.workspace = true
