@@ -128,6 +128,11 @@ impl<'a> CausalConv<'a> {
         Self { conv, st, sf, history: VecDeque::new(), pending: 0 }
     }
 
+    pub(crate) fn reset(&mut self) {
+        self.history.clear();
+        self.pending = 0;
+    }
+
     pub(crate) fn step(&mut self, input: &[Frame]) -> Vec<Frame> {
         let c = &self.conv;
         let pad_l = c.kf.saturating_sub(self.sf) / 2;
@@ -192,6 +197,10 @@ pub struct ConvTranspose<'a> {
 impl<'a> ConvTranspose<'a> {
     fn new(conv: Conv<'a>, st: usize, sf: usize) -> Self {
         Self { conv, st, sf, history: VecDeque::new(), flip: true }
+    }
+
+    fn reset(&mut self) {
+        self.history.clear();
     }
 
     fn step(&mut self, input: &[Frame]) -> Vec<Frame> {
@@ -290,6 +299,16 @@ struct UpBlock<'a> {
 }
 
 impl<'a> UpBlock<'a> {
+    fn reset(&mut self) {
+        if let Some(u) = &mut self.up {
+            u.reset();
+        }
+        if let Some(a) = &mut self.conv_a {
+            a.reset();
+        }
+        self.conv.reset();
+    }
+
     fn step(&mut self, x: &[Frame]) -> Vec<Frame> {
         let h = elu(x);
         let h = match (&mut self.up, &mut self.conv_a) {
@@ -389,6 +408,20 @@ impl<'a> Decoder<'a> {
     }
 
     /// Sets how the transposed convolutions index their kernels (testing aid).
+    /// Starts a new stream with the same weights.
+    pub fn reset(&mut self) {
+        self.input_unit.reset();
+        self.block0.reset();
+        for g in &mut self.groups {
+            for b in &mut g.blocks {
+                b.reset();
+            }
+            g.out_conv.reset();
+        }
+        self.istft.tail = [vec![0.0; HOP], vec![0.0; HOP]];
+        self.frames_seen = 0;
+    }
+
     /// Decodes only the left (0) or right (1) channel, about half the work;
     /// two decoders, one per half, together give the stereo output.
     pub fn set_half(&mut self, half: Option<usize>) {

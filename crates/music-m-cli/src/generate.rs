@@ -63,16 +63,17 @@ pub struct GenerateArgs {
     pub out: PathBuf,
 }
 
-/// The CPU decoder on its own thread: tokens in, int16 stereo samples out.
+/// The CPU decoder on its own thread: tokens in, float stereo samples out
+/// (interleaved, the model's range of about -2..2; `to_int16` makes WAV samples).
 pub struct DecodeThread {
-    tx: Option<mpsc::Sender<[i32; OUT_RVQ]>>,
-    pub rx: mpsc::Receiver<Vec<i16>>,
+    tx: Option<mpsc::Sender<Option<[i32; OUT_RVQ]>>>,
+    pub rx: mpsc::Receiver<Vec<f32>>,
     handle: Option<std::thread::JoinHandle<Result<()>>>,
 }
 
 impl DecodeThread {
     pub fn spawn(codec: PathBuf) -> Result<Self> {
-        let (tx, rx_tok) = mpsc::channel::<[i32; OUT_RVQ]>();
+        let (tx, rx_tok) = mpsc::channel::<Option<[i32; OUT_RVQ]>>();
         let (tx_pcm, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
         let handle = std::thread::Builder::new().name("decoder".into()).spawn(move || -> Result<()> {
@@ -88,10 +89,17 @@ impl DecodeThread {
                     return Err(e);
                 }
             };
-            for tokens in rx_tok {
+            for msg in rx_tok {
+                let Some(tokens) = msg else {
+                    dec.reset();
+                    // An empty frame marks where the new stream starts.
+                    if tx_pcm.send(Vec::new()).is_err() {
+                        break;
+                    }
+                    continue;
+                };
                 let codes: Vec<i32> = tokens.iter().map(|&t| output_code(t)).collect();
-                let pcm: Vec<i16> = dec.step(&codes).into_iter().map(to_int16).collect();
-                if tx_pcm.send(pcm).is_err() {
+                if tx_pcm.send(dec.step(&codes)).is_err() {
                     break;
                 }
             }
@@ -102,13 +110,19 @@ impl DecodeThread {
     }
 
     pub fn push(&self, tokens: [i32; OUT_RVQ]) {
-        self.tx.as_ref().unwrap().send(tokens).ok();
+        self.tx.as_ref().unwrap().send(Some(tokens)).ok();
+    }
+
+    /// Starts a new stream: clears the decoder, then sends an empty frame;
+    /// everything received before that empty frame belongs to the old stream.
+    pub fn reset(&self) {
+        self.tx.as_ref().unwrap().send(None).ok();
     }
 
     /// Stops the thread after it has decoded everything pushed.
-    pub fn finish(mut self) -> Result<Vec<Vec<i16>>> {
+    pub fn finish(mut self) -> Result<Vec<Vec<f32>>> {
         drop(self.tx.take());
-        let out: Vec<Vec<i16>> = self.rx.iter().collect();
+        let out: Vec<Vec<f32>> = self.rx.iter().filter(|f| !f.is_empty()).collect();
         if let Some(h) = self.handle.take() {
             h.join().map_err(|_| anyhow::anyhow!("decoder thread panicked"))??;
         }
@@ -203,7 +217,7 @@ pub fn run(a: GenerateArgs) -> Result<()> {
             eprint!("\r{:.0} s", (f + 1) as f32 / 25.0);
         }
     }
-    let pcm: Vec<i16> = dec.finish()?.concat();
+    let pcm: Vec<i16> = dec.finish()?.concat().into_iter().map(to_int16).collect();
     let el = t.elapsed().as_secs_f64();
     eprintln!();
     println!("{frames} frames in {el:.1} s: {:.1} ms/frame, RTF {:.2}", el * 1000.0 / frames as f64, el / (frames as f64 * 0.04));

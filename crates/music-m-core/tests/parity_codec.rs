@@ -74,6 +74,10 @@ fn decoder_matches_mlx() {
             wave.extend(dec.step(c));
         }
     }
+    // A reset decoder must give the same waveform again.
+    dec.reset();
+    let again: Vec<f32> = (0..n).flat_map(|f| dec.step(&codes[f * 12..(f + 1) * 12])).collect();
+    assert_eq!(again, wave, "reset decoder differs from a fresh one");
     let want = npy(g.join("ss_dec_wave.npy"));
     let (d, s) = max_abs(&wave, &want);
     let noise: f64 = wave.iter().zip(&want).map(|(a, b)| ((a - b) as f64).powi(2)).sum();

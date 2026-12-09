@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use generate::GenerateArgs;
 
 mod generate;
+mod serve;
 use music_m_core::convert::{self, Recipe, ShardWriter};
 use music_m_core::store::Store;
 use std::collections::HashMap;
@@ -42,6 +43,18 @@ enum Cmd {
     },
     /// Make music: text and/or audio style, optionally accompanying an input track.
     Generate(GenerateArgs),
+    /// Live mode over a WebSocket on this computer (for webia and other local pages).
+    Serve {
+        /// Model folder (holds q4/, q8/, f16/, spectrostream/, musiccoca/).
+        #[arg(long, default_value = "model")]
+        model: PathBuf,
+        #[arg(long, default_value = "q4")]
+        quant: String,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 7383)]
+        port: u16,
+    },
     /// Measure speed: the GPU transformer alone, with the CPU codec beside it, and end to end.
     Bench {
         /// Model folder (holds q4/, q8/, f16/, spectrostream/, musiccoca/).
@@ -85,6 +98,7 @@ fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Convert { from, to, format, name, imatrix, shard_bytes } => convert_cmd(&from, &to, &format, name, imatrix, shard_bytes),
         Cmd::Generate(a) => generate::run(a),
+        Cmd::Serve { model, quant, host, port } => serve::run(model, quant, host, port),
         Cmd::Score { model, audio, prompt } => score(&model, &audio, &prompt),
         Cmd::Bench { model, quant, frames } => generate::bench(&model, &quant, frames),
         Cmd::Calibrate { from, audio, out, frames } => calibrate(&from, &audio, &out, frames),
