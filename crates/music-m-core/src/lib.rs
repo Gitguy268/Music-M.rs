@@ -2,6 +2,7 @@
 
 pub mod codec;
 pub mod config;
+pub mod encoder;
 pub mod llm;
 pub mod ops;
 pub mod sample;

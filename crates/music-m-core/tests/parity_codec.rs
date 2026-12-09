@@ -15,8 +15,14 @@ fn npy(p: PathBuf) -> Vec<f32> {
 }
 
 fn npy_i32(p: PathBuf) -> Vec<i32> {
-    let f = npyz::NpyFile::new(std::fs::File::open(p).unwrap()).unwrap();
-    f.into_vec::<i32>().unwrap()
+    let open = || npyz::NpyFile::new(std::fs::File::open(&p).unwrap()).unwrap();
+    if let Ok(v) = open().into_vec::<i32>() {
+        return v;
+    }
+    if let Ok(v) = open().into_vec::<u32>() {
+        return v.into_iter().map(|x| x as i32).collect();
+    }
+    open().into_vec::<i64>().unwrap().into_iter().map(|x| x as i32).collect()
 }
 
 fn flat(frames: &[Frame]) -> Vec<f32> {
@@ -71,4 +77,47 @@ fn decoder_matches_mlx() {
     let snr = 10.0 * (signal / noise.max(1e-30)).log10();
     eprintln!("waveform max|diff| {d:.3e} (max {s:.3}), SNR {snr:.1} dB");
     assert!(snr >= 40.0, "SNR {snr:.1} dB below 40");
+}
+
+#[test]
+fn encoder_matches_mlx() {
+    let g = root().join(".cache/golden");
+    let dir = root().join(".cache/google-mrt3/resources/spectrostream");
+    if !g.join("ss_enc_embed.npy").exists() || !dir.join("encoder.safetensors").exists() {
+        eprintln!("skipped: golden data or weights missing");
+        return;
+    }
+    let mut store = Store::new();
+    store.add_file(&dir.join("encoder.safetensors"), "").unwrap();
+    store.add_file(&dir.join("decoder.safetensors"), "").unwrap(); // holds params/quantizer/embedding too
+    let mut enc = music_m_core::encoder::Encoder::load(&store, "params/", 12).unwrap();
+    let wav = npy(g.join("ss_input_wav.npy"));
+    // STFT of frame 5 against MLX.
+    let stft = npy(g.join("ss_enc_stft.npy"));
+    let fr = enc.stft_frame(&wav[5 * 480 * 2..5 * 480 * 2 + 960 * 2]);
+    let (d, s) = max_abs(&fr.v, &stft[5 * 1920..6 * 1920]);
+    eprintln!("stft max|diff| {d:.3e} (max {s:.2})");
+    assert!(d <= 1e-3 * s.max(1.0));
+    // Embeddings of the whole clip against MLX's layer() run.
+    {
+        let mut e2 = music_m_core::encoder::Encoder::load(&store, "params/", 12).unwrap();
+        let spec: Vec<_> = (0..stft.len() / 1920)
+            .map(|i| Frame { f: 480, c: 4, v: stft[i * 1920..(i + 1) * 1920].to_vec() })
+            .collect();
+        let emb: Vec<f32> = e2.embed_frames(&spec).concat();
+        let (d, s) = max_abs(&emb, &npy(g.join("ss_enc_embed.npy")));
+        eprintln!("embed max|diff| {d:.3e} (max {s:.2})");
+    }
+    // Stream in uneven chunks.
+    let mut codes = Vec::new();
+    for chunk in wav.chunks(2 * 1000) {
+        codes.extend(enc.push(chunk));
+    }
+    codes.extend(enc.flush());
+    let want = npy_i32(g.join("ss_codes.npy"));
+    assert_eq!(codes.len() * 12, want.len(), "frame count");
+    let got: Vec<i32> = codes.concat();
+    let same = got.iter().zip(&want).filter(|(a, b)| a == b).count();
+    eprintln!("codes match {same}/{}", want.len());
+    assert_eq!(same, want.len());
 }

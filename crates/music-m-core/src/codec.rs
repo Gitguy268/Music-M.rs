@@ -24,12 +24,12 @@ impl Frame {
     pub fn zeros(f: usize, c: usize) -> Self {
         Self { f, c, v: vec![0.0; f * c] }
     }
-    fn at(&self, f: usize) -> &[f32] {
+    pub(crate) fn at(&self, f: usize) -> &[f32] {
         &self.v[f * self.c..(f + 1) * self.c]
     }
 }
 
-fn elu(frames: &[Frame]) -> Vec<Frame> {
+pub(crate) fn elu(frames: &[Frame]) -> Vec<Frame> {
     frames
         .iter()
         .map(|fr| Frame { f: fr.f, c: fr.c, v: fr.v.iter().map(|&x| if x > 0.0 { x } else { x.exp_m1() }).collect() })
@@ -37,7 +37,7 @@ fn elu(frames: &[Frame]) -> Vec<Frame> {
 }
 
 /// A 2D convolution kernel `[kt][kf][in][out]` (JAX HWIO) with bias.
-pub struct Conv<'a> {
+pub(crate) struct Conv<'a> {
     w: Cow<'a, [f32]>,
     b: Cow<'a, [f32]>,
     kt: usize,
@@ -47,7 +47,7 @@ pub struct Conv<'a> {
 }
 
 impl<'a> Conv<'a> {
-    fn load(s: &'a Store, p: &str) -> Result<Self> {
+    pub(crate) fn load(s: &'a Store, p: &str) -> Result<Self> {
         let shape = s.shape(&format!("{p}/kernel"))?.to_vec();
         ensure!(shape.len() == 4, "{p}: expected a 4D kernel");
         Ok(Self {
@@ -67,35 +67,51 @@ impl<'a> Conv<'a> {
     }
 }
 
-/// Causal-in-time convolution with stride 1 and "same" frequency padding.
-pub struct CausalConv<'a> {
+/// Convolution, semicausal in time (block-causal when strided) and
+/// "same"-style in frequency: pad `max(kf - sf, 0)` split low/high.
+pub(crate) struct CausalConv<'a> {
     conv: Conv<'a>,
+    st: usize,
+    sf: usize,
     history: VecDeque<Frame>,
+    pending: usize,
 }
 
 impl<'a> CausalConv<'a> {
     fn new(conv: Conv<'a>) -> Self {
-        Self { conv, history: VecDeque::new() }
+        Self::strided(conv, 1, 1)
     }
 
-    fn step(&mut self, input: &[Frame]) -> Vec<Frame> {
+    pub(crate) fn strided(conv: Conv<'a>, st: usize, sf: usize) -> Self {
+        Self { conv, st, sf, history: VecDeque::new(), pending: 0 }
+    }
+
+    pub(crate) fn step(&mut self, input: &[Frame]) -> Vec<Frame> {
         let c = &self.conv;
-        let pad_l = (c.kf - 1) / 2;
-        let mut out = Vec::with_capacity(input.len());
+        let pad_l = c.kf.saturating_sub(self.sf) / 2;
+        let mut out = Vec::new();
         for x in input {
             if self.history.is_empty() {
-                for _ in 0..c.kt - 1 {
+                for _ in 0..c.kt.saturating_sub(self.st) {
                     self.history.push_back(Frame::zeros(x.f, x.c));
                 }
             }
             self.history.push_back(x.clone());
-            let mut y = Frame::zeros(x.f, c.cout);
-            for f in 0..x.f {
+            self.pending += 1;
+            if self.pending < self.st {
+                continue;
+            }
+            self.pending = 0;
+            // The window is the last kt frames (oldest first).
+            let base = self.history.len() - c.kt;
+            let fout = x.f / self.sf;
+            let mut y = Frame::zeros(fout, c.cout);
+            for f in 0..fout {
                 let mut acc = c.b.to_vec();
                 for kt in 0..c.kt {
-                    let src = &self.history[kt];
+                    let src = &self.history[base + kt];
                     for kf in 0..c.kf {
-                        let g = f as isize - pad_l as isize + kf as isize;
+                        let g = (f * self.sf + kf) as isize - pad_l as isize;
                         if g < 0 || g >= x.f as isize {
                             continue;
                         }
@@ -108,7 +124,9 @@ impl<'a> CausalConv<'a> {
                 y.v[f * c.cout..(f + 1) * c.cout].copy_from_slice(&acc);
             }
             out.push(y);
-            self.history.pop_front();
+            while self.history.len() > c.kt.saturating_sub(self.st) {
+                self.history.pop_front();
+            }
         }
         out
     }
@@ -174,7 +192,7 @@ impl<'a> ConvTranspose<'a> {
     }
 }
 
-fn pointwise(conv: &Conv, frames: &[Frame]) -> Vec<Frame> {
+pub(crate) fn pointwise(conv: &Conv, frames: &[Frame]) -> Vec<Frame> {
     frames
         .iter()
         .map(|x| {
@@ -202,7 +220,7 @@ fn upsample(frames: &[Frame], st: usize, sf: usize) -> Vec<Frame> {
     out
 }
 
-fn add(a: &mut [Frame], b: &[Frame]) {
+pub(crate) fn add(a: &mut [Frame], b: &[Frame]) {
     assert_eq!(a.len(), b.len());
     for (x, y) in a.iter_mut().zip(b) {
         for (p, q) in x.v.iter_mut().zip(&y.v) {

@@ -90,6 +90,11 @@ def main():
   # Layer encoder on the saved clip (for the encoder port).
   wav = np.load(out / 'ss_input_wav.npy')
   x = sl.Sequence(mx.array(wav[None]), mx.ones((1, wav.shape[0]), dtype=mx.bool_))
+  spec_l = ss.stft.layer(x, training=False)
+  emb_l = ss.waveform_to_embeddings_layer.layer(x, training=False)
+  mx.eval(spec_l.values, emb_l.values)
+  save('ss_enc_stft', np.array(spec_l.values)[0])
+  save('ss_enc_embed', np.array(emb_l.values)[0])
   codes_l = ss.waveform_to_codes_layer.layer(x, training=False)
   mx.eval(codes_l.values)
   save('ss_enc_layer_codes', np.array(codes_l.values)[0])
