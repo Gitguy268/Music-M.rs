@@ -29,8 +29,8 @@ jobs:
           tool: wasm-bindgen@0.2.129
       - run: bash tools/build_web.sh
       - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@v3
         with:
           path: web
       - id: deploy
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@v4
