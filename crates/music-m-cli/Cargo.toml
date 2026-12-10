@@ -16,7 +16,7 @@ anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 music-m-core = { path = "../music-m-core" }
 music-m-gpu = { path = "../music-m-gpu" }
-pollster = "0.4"
+pollster = "1.0"
 tungstenite = "0.30"
 serde_json.workspace = true
 hound = "3"
