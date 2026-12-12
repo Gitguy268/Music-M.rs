@@ -2,472 +2,419 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MRT3 Live — AI 实时伴奏</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music-M.rs — live</title>
+<meta name="description" content="Google Magenta RealTime 3 accompaniment, running on this computer.">
 <style>
-  :root{
-    --bg:#0e1013; --panel:#16191e; --panel2:#1c2027; --line:#282d35;
-    --ink:#e8eaed; --ink2:#9aa2ad; --ink3:#666e79;
-    --acc:#4ade80; --acc2:#22c55e; --warn:#fbbf24; --bad:#f87171;
+  :root { color-scheme: light dark; --bg:#f6f5f2; --fg:#1d1c1a; --mut:#6b6862;
+    --line:#d9d6cf; --acc:#c2410c; --card:#fff; --wash:#efeee9; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151413; --fg:#ecebe8; --mut:#9a968e; --line:#34312d;
+      --acc:#fb923c; --card:#1d1c1a; --wash:#22201d; }
   }
-  *{box-sizing:border-box}
-  html,body{height:100%}
-  body{margin:0;background:var(--bg);color:var(--ink);
-    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
-    -webkit-font-smoothing:antialiased;overflow-x:hidden}
-  .mono{font-family:"SF Mono",Menlo,Consolas,"Cascadia Mono",monospace;font-variant-numeric:tabular-nums}
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+    font:15px/1.5 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  main { max-width:1000px; margin:0 auto; padding:30px 20px 44px; }
+  header { display:flex; gap:14px; align-items:center; margin-bottom:18px; }
+  h1 { font-size:23px; margin:0; letter-spacing:-.01em; }
+  h1 span { font-weight:400; color:var(--mut); font-size:16px; }
+  header p, .hint, footer { color:var(--mut); margin:2px 0 0; }
+  .cols { display:grid; grid-template-columns:minmax(0,1fr) 322px; gap:14px; align-items:start; }
+  @media (max-width:880px) { .cols { grid-template-columns:1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px;
+    padding:16px; margin-bottom:14px; display:flex; flex-wrap:wrap; gap:12px; align-items:end; }
+  section > h2 { flex:1 1 100%; margin:0 0 -2px; font-size:12px; letter-spacing:.09em;
+    text-transform:uppercase; color:var(--mut); font-weight:600; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--mut); }
+  label.wide { flex:1 1 100%; }
+  label.check { flex-direction:row; align-items:center; gap:7px; color:var(--fg);
+    font-size:14px; flex:1 1 100%; }
+  input, select, button { font:inherit; color:var(--fg); background:var(--bg);
+    border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+  button { background:var(--acc); color:#fff; border:0; padding:8px 16px; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  button.quiet { background:var(--line); color:var(--fg); font-weight:500; }
+  button.plain { background:transparent; border:1px solid var(--line); color:var(--fg); font-weight:500; }
+  button.plain.sel { border-color:var(--acc); color:var(--acc); }
+  .mono { font-variant-numeric:tabular-nums; }
 
-  header{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--line);
-    background:var(--panel);position:sticky;top:0;z-index:20}
-  .logo{width:30px;height:30px;flex:0 0 auto}
-  header h1{font-size:15px;margin:0;font-weight:650;letter-spacing:-.01em}
-  header .tagline{font-size:12px;color:var(--ink3);margin-left:2px}
-  .grow{flex:1}
-  .pill{font-size:11.5px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);
-    color:var(--ink2);white-space:nowrap}
-  .pill.on{color:#0b1a11;background:var(--acc);border-color:var(--acc);font-weight:650}
-  .pill.err{color:var(--bad);border-color:#4a2226;background:#2a1417}
-  button,select,input[type=text],input[type=number]{font:inherit;color:var(--ink);
-    background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:7px 11px;outline:none}
-  button{cursor:pointer;transition:.15s}
-  button:hover{border-color:#3a424d;background:#20252d}
-  button:disabled{opacity:.45;cursor:not-allowed}
-  button.primary{background:var(--acc2);border-color:var(--acc2);color:#06170d;font-weight:700}
-  button.primary:hover{background:#16a34a;border-color:#16a34a}
-  button.danger{background:#3a1d20;border-color:#5a2b30;color:#ffb4b4}
-  button.ghost{background:transparent}
-  a{color:var(--acc);text-decoration:none}
-  a:hover{text-decoration:underline}
+  .parts { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; flex:1 1 100%; }
+  .part { display:flex; flex-direction:column; align-items:center; gap:1px; padding:10px 4px;
+    border:1px solid var(--line); border-radius:9px; background:var(--bg); cursor:pointer;
+    font-size:11.5px; color:var(--mut); user-select:none; transition:.12s; }
+  .part b { font-size:14px; font-weight:600; color:var(--fg); }
+  .part.on { border-color:var(--acc); background:var(--wash); }
+  .part.on b { color:var(--acc); }
 
-  main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:18px;padding:18px 20px 40px;
-    max-width:1180px;margin:0 auto}
-  @media(max-width:900px){main{grid-template-columns:1fr}}
+  .styles { display:flex; flex-wrap:wrap; gap:6px; flex:1 1 100%; }
+  .styles button { font-size:12.5px; padding:5px 10px; font-weight:500; }
 
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
-  .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--ink3);
-    margin:0 0 12px;font-weight:650}
+  #scopes { display:grid; grid-template-columns:1fr 1fr; gap:10px; flex:1 1 100%; }
+  .scope { background:var(--wash); border-radius:8px; padding:8px 10px; }
+  .scope div { font-size:11px; letter-spacing:.07em; text-transform:uppercase; color:var(--mut); }
+  .scope canvas { width:100%; height:38px; display:block; margin-top:5px; }
 
-  .transport{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
-  .big{font-size:15px;padding:11px 22px;border-radius:9px}
+  #meter { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; flex:1 1 100%; }
+  .cell { background:var(--wash); border-radius:8px; padding:8px 10px; }
+  .cell .k { font-size:11px; color:var(--mut); }
+  .cell .v { font-size:17px; font-weight:600; margin-top:2px; }
+  .cell .v small { font-size:11px; font-weight:400; color:var(--mut); margin-left:1px; }
+  .cell.ok .v { color:var(--acc); }
 
-  .scopes{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}
-  .scope{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
-  .scope .lab{font-size:11px;color:var(--ink3);letter-spacing:.06em;text-transform:uppercase}
-  .scope canvas{width:100%;height:44px;display:block;margin-top:6px}
+  #bar { flex:1 1 100%; height:5px; background:var(--wash); border-radius:3px; overflow:hidden; }
+  #bar div { height:100%; width:0; background:var(--acc); transition:width .15s linear; }
 
-  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-  @media(max-width:620px){.stats{grid-template-columns:repeat(2,1fr)}}
-  .stat{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
-  .stat .k{font-size:10.5px;color:var(--ink3);text-transform:uppercase;letter-spacing:.07em}
-  .stat .v{font-size:19px;font-weight:650;margin-top:3px}
-  .stat .v small{font-size:11px;color:var(--ink3);font-weight:400;margin-left:2px}
-  .stat.good .v{color:var(--acc)} .stat.warn .v{color:var(--warn)} .stat.bad .v{color:var(--bad)}
+  #log { flex:1 1 100%; height:66px; overflow:auto; font-size:12px; color:var(--mut);
+    background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+  #log div { margin:1px 0; }
 
-  .field{margin-bottom:13px}
-  .field:last-child{margin-bottom:0}
-  .field label{display:block;font-size:12px;color:var(--ink2);margin-bottom:5px}
-  .field .hint{font-size:11px;color:var(--ink3);margin-top:4px}
-  .field select,.field input[type=text]{width:100%}
-  .row{display:flex;gap:8px}
-  .row > *{flex:1;min-width:0}
+  #drop { flex:1 1 100%; border:1px dashed var(--line); border-radius:9px; padding:16px;
+    text-align:center; color:var(--mut); font-size:13px; cursor:pointer; }
+  #drop.over { border-color:var(--acc); color:var(--fg); }
 
-  input[type=range]{width:100%;accent-color:var(--acc2);margin:2px 0 0}
-  .rng{display:flex;align-items:center;gap:9px}
-  .rng output{font-size:12px;color:var(--ink2);min-width:34px;text-align:right}
+  details { flex:1 1 100%; }
+  summary { cursor:pointer; color:var(--mut); font-size:13px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px; }
+  .grid2 label { font-size:12px; }
+  .rng { display:flex; align-items:center; gap:8px; }
+  .rng input[type=range] { flex:1; min-width:0; }
+  .rng output { font-size:12px; min-width:30px; text-align:right; }
 
-  .src{display:flex;gap:8px;margin-bottom:10px}
-  .src button{flex:1;font-size:12.5px;padding:8px}
-  .src button.sel{background:#123222;border-color:var(--acc2);color:#c8f5d8}
+  a { color:var(--acc); }
+  footer { font-size:13px; margin-top:18px; }
 
-  .drop{border:1px dashed #333a44;border-radius:9px;padding:18px;text-align:center;
-    color:var(--ink3);font-size:12.5px;transition:.15s;cursor:pointer}
-  .drop:hover,.drop.over{border-color:var(--acc2);color:var(--ink2);background:#12171a}
-
-  .log{font-size:11.5px;color:var(--ink3);height:64px;overflow:auto;margin-top:12px;
-    background:#0b0d10;border:1px solid var(--line);border-radius:7px;padding:8px 10px}
-  .log div{margin:1px 0}
-
-  footer{max-width:1180px;margin:0 auto;padding:0 20px 30px;font-size:11.5px;color:var(--ink3);
-    display:flex;gap:16px;flex-wrap:wrap;align-items:center}
-  footer .sep{opacity:.35}
-
-  /* first-run language modal */
-  #langModal{position:fixed;inset:0;background:rgba(6,8,10,.86);backdrop-filter:blur(6px);
-    display:flex;align-items:center;justify-content:center;z-index:100}
-  #langModal.hide{display:none}
-  .modal{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:26px 28px;
-    width:min(420px,92vw);text-align:center}
-  .modal h3{margin:0 0 6px;font-size:16px}
-  .modal p{margin:0 0 18px;color:var(--ink3);font-size:12.5px}
-  .modal .langs{display:flex;gap:10px}
-  .modal .langs button{flex:1;padding:14px;font-size:14px;font-weight:600}
-  .modal .langs button small{display:block;font-weight:400;font-size:11px;color:var(--ink3);margin-top:3px}
+  #langPick { position:fixed; inset:0; background:rgba(10,9,8,.55); display:flex;
+    align-items:center; justify-content:center; z-index:50; }
+  #langPick.hide { display:none; }
+  #langPick .box { background:var(--card); border:1px solid var(--line); border-radius:12px;
+    padding:24px 26px; width:min(360px,92vw); text-align:center; }
+  #langPick h2 { font-size:16px; margin:0 0 4px; }
+  #langPick p { color:var(--mut); font-size:13px; margin:0 0 16px; }
+  #langPick .row2 { display:flex; gap:10px; }
+  #langPick button { flex:1; padding:12px; }
 </style>
 </head>
 <body>
-
-<header>
-  <svg class="logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-    <rect x="1" y="1" width="30" height="30" rx="8" fill="#123222" stroke="#22c55e" stroke-width="1.5"/>
-    <path d="M8 20V12M12 23V9M16 18V14M20 22V10M24 19V13" stroke="#4ade80" stroke-width="2.2" stroke-linecap="round"/>
-  </svg>
-  <div>
-    <h1>MRT3 Live</h1>
-    <div class="tagline" data-i18n="tagline">Google Magenta RealTime 3 · 本地实时伴奏</div>
-  </div>
-  <div class="grow"></div>
-  <span id="conn" class="pill" data-i18n="conn.idle">未连接</span>
-  <button class="ghost" id="btnSettings" data-i18n="btn.settings" title="Settings">设置</button>
-</header>
-
 <main>
-  <section>
-    <div class="card">
-      <h2 data-i18n="sec.play">演奏</h2>
-      <div class="transport">
-        <button id="btnStart" class="primary big" data-i18n="btn.start" disabled>开始</button>
-        <button id="btnStop" class="big" data-i18n="btn.stop" disabled>停止</button>
-        <div class="grow"></div>
-        <label class="pill" style="display:flex;align-items:center;gap:7px;cursor:pointer">
-          <input type="checkbox" id="chkRec" checked style="accent-color:var(--acc2)">
-          <span data-i18n="chk.record">录制输出</span>
+  <header>
+    <svg width="38" height="38" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <rect x="1" y="1" width="30" height="30" rx="7" stroke="currentColor" stroke-width="1.4" opacity=".4"/>
+      <path d="M8 21V11M12 24V8M16 19V13M20 23V9M24 20V12" stroke="#c2410c" stroke-width="2.2" stroke-linecap="round"/>
+    </svg>
+    <div>
+      <h1>Music-M.rs <span>live</span></h1>
+      <p data-i18n="tagline">Google Magenta RealTime 3 本地实时伴奏。音频不会离开这台电脑。</p>
+    </div>
+  </header>
+
+  <div class="cols">
+    <div>
+      <section>
+        <h2 data-i18n="sec.play">演奏</h2>
+        <div style="display:flex;gap:10px;align-items:center;flex:1 1 100%;flex-wrap:wrap">
+          <button id="btnStart" disabled data-i18n="btn.start">开始</button>
+          <button id="btnStop" class="quiet" disabled data-i18n="btn.stop">停止</button>
+          <span id="status" class="mono" style="color:var(--mut);font-size:13px" data-i18n="st.idle">未连接</span>
+          <span style="flex:1"></span>
+          <label class="check" style="flex:0 0 auto"><input type="checkbox" id="chkMix" checked><span data-i18n="chk.mix">混入原声</span></label>
+          <label class="check" style="flex:0 0 auto"><input type="checkbox" id="chkRec" checked><span data-i18n="chk.record">录制</span></label>
+          <button id="btnSave" class="plain" disabled data-i18n="btn.save">保存 WAV</button>
+        </div>
+        <div id="bar"><div></div></div>
+        <div id="scopes">
+          <div class="scope"><div data-i18n="scope.in">输入</div><canvas id="cvIn" width="320" height="38"></canvas></div>
+          <div class="scope"><div data-i18n="scope.out">伴奏</div><canvas id="cvOut" width="320" height="38"></canvas></div>
+        </div>
+        <div id="meter">
+          <div class="cell" id="cFrame"><div class="k" data-i18n="st.frame">每帧</div><div class="v mono">–<small>ms</small></div></div>
+          <div class="cell" id="cRtf"><div class="k" data-i18n="st.rtf">实时比</div><div class="v mono">–</div></div>
+          <div class="cell" id="cLate"><div class="k" data-i18n="st.late">迟到帧</div><div class="v mono">–</div></div>
+          <div class="cell" id="cWorst"><div class="k" data-i18n="st.worst">最差</div><div class="v mono">–<small>ms</small></div></div>
+        </div>
+        <div id="log"></div>
+      </section>
+
+      <section>
+        <h2 data-i18n="sec.src">输入</h2>
+        <div style="display:flex;gap:8px;flex:1 1 100%">
+          <button id="srcFile" class="plain sel" data-i18n="src.file">音频文件</button>
+          <button id="srcMic" class="plain" data-i18n="src.mic">麦克风 / 声卡</button>
+        </div>
+        <div id="paneFile" style="flex:1 1 100%">
+          <div id="drop" data-i18n="drop.hint">拖入 WAV / MP3，或点击选择。干声、单件乐器、短循环都可以。</div>
+          <input type="file" id="file" accept="audio/*" hidden>
+          <p class="hint" id="fileName" style="font-size:12px;margin-top:8px"></p>
+        </div>
+        <div id="paneMic" style="display:none;flex:1 1 100%">
+          <label data-i18n="mic.device">输入设备<select id="micSel"></select></label>
+          <p class="hint" data-i18n="mic.hint">用耳机，别用外放——否则模型会听到自己。</p>
+          <button id="btnMic" class="plain" data-i18n="mic.allow">允许麦克风</button>
+        </div>
+        <label class="check"><input type="checkbox" id="chkLoop" checked>
+          <span data-i18n="chk.loop">循环播放输入（先让它跟上，再叠着弹）</span></label>
+      </section>
+    </div>
+
+    <div>
+      <section>
+        <h2 data-i18n="sec.part">生成的乐器</h2>
+        <div class="parts">
+          <div class="part on" id="p_bass" data-part="bass"><b>Bass</b><span data-i18n="part.bass">低音</span></div>
+          <div class="part on" id="p_drums" data-part="drums"><b>Drums</b><span data-i18n="part.drums">鼓</span></div>
+          <div class="part on" id="p_other" data-part="other"><b>Other</b><span data-i18n="part.other">和弦 / 其他</span></div>
+        </div>
+        <p class="hint" style="flex:1 1 100%;margin:2px 0 0" data-i18n="parts.hint">全关表示交给模型自选。</p>
+      </section>
+
+      <section>
+        <h2 data-i18n="sec.style">风格</h2>
+        <div class="styles">
+          <button class="plain" data-style="funk bass and drums">Funk</button>
+          <button class="plain" data-style="disco funk">Disco</button>
+          <button class="plain" data-style="ambient piano and strings">Ambient</button>
+          <button class="plain" data-style="brushed jazz drums and upright bass">Jazz</button>
+          <button class="plain" data-style="80s synth pop">80s</button>
+          <button class="plain" data-style="acoustic folk guitar">Folk</button>
+        </div>
+        <label class="wide" data-i18n="f.style">提示词
+          <input type="text" id="prompt" value="lush cinematic strings, warm electric piano, soft brushed drums" spellcheck="false">
         </label>
-        <button id="btnDownload" class="ghost" data-i18n="btn.download" disabled>下载 WAV</button>
-      </div>
+        <p class="hint" style="flex:1 1 100%;margin:0" data-i18n="f.style.hint">上面是预设，也可以直接改。写具体乐器比写形容词有效。</p>
+      </section>
 
-      <div class="scopes">
-        <div class="scope">
-          <div class="lab" data-i18n="scope.in">输入</div>
-          <canvas id="cvIn" width="300" height="44"></canvas>
-        </div>
-        <div class="scope">
-          <div class="lab" data-i18n="scope.out">伴奏</div>
-          <canvas id="cvOut" width="300" height="44"></canvas>
-        </div>
-      </div>
-
-      <div class="stats">
-        <div class="stat" id="stLat"><div class="k" data-i18n="st.frame">每帧耗时</div><div class="v mono">–<small>ms</small></div></div>
-        <div class="stat" id="stRtf"><div class="k" data-i18n="st.rtf">实时比 RTF</div><div class="v mono">–</div></div>
-        <div class="stat" id="stLate"><div class="k" data-i18n="st.late">迟到帧</div><div class="v mono">–</div></div>
-        <div class="stat" id="stWorst"><div class="k" data-i18n="st.worst">最坏延迟</div><div class="v mono">–<small>ms</small></div></div>
-      </div>
-      <div class="log" id="log"></div>
+      <section>
+        <h2 data-i18n="sec.set">设置</h2>
+        <label class="wide" data-i18n="f.lang">界面语言
+          <select id="lang"><option value="zh">中文</option><option value="en">English</option></select>
+        </label>
+        <details>
+          <summary data-i18n="adv.summary">高级：引导与采样</summary>
+          <div class="grid2">
+            <label data-i18n="f.styleg">风格强度<div class="rng"><input type="range" id="cfgStyle" min="-1" max="4" step="0.2" value="1.4"><output>1.4</output></div></label>
+            <label data-i18n="f.audiog">跟随输入<div class="rng"><input type="range" id="cfgAudio" min="0" max="2" step="0.1" value="0.6"><output>0.6</output></div></label>
+            <label data-i18n="f.roleg">声部强度<div class="rng"><input type="range" id="cfgRole" min="-1" max="4" step="0.2" value="3.6"><output>3.6</output></div></label>
+            <label data-i18n="f.levels">风格层数<div class="rng"><input type="range" id="cfgLevels" min="0" max="12" step="1" value="12"><output>12</output></div></label>
+            <label data-i18n="f.vol">输出音量<div class="rng"><input type="range" id="vol" min="0" max="100" value="50"><output>50</output></div></label>
+            <label data-i18n="f.buf">播放缓冲<div class="rng"><input type="range" id="buf" min="80" max="500" step="20" value="200"><output>200</output></div></label>
+          </div>
+          <label class="wide" style="margin-top:10px" data-i18n="f.addr">服务地址
+            <input type="text" id="addr" spellcheck="false"></label>
+          <button id="btnReconnect" class="plain" style="margin-top:8px" data-i18n="btn.reconnect">重新连接</button>
+        </details>
+      </section>
     </div>
+  </div>
 
-    <div class="card" style="margin-top:18px">
-      <h2 data-i18n="sec.src">输入源</h2>
-      <div class="src">
-        <button id="srcFile" class="sel" data-i18n="src.file">音频文件</button>
-        <button id="srcMic" data-i18n="src.mic">麦克风 / 声卡</button>
-      </div>
-      <div id="paneFile">
-        <div class="drop" id="drop" data-i18n="drop.hint">
-          把 WAV / MP3 拖到这里，或点击选择。建议用干净的干声或单件乐器。
-        </div>
-        <input type="file" id="file" accept="audio/*" hidden>
-        <div class="hint" id="fileName" style="font-size:11px;color:var(--ink3);margin-top:8px"></div>
-      </div>
-      <div id="paneMic" style="display:none">
-        <div class="field">
-          <label data-i18n="mic.device">输入设备</label>
-          <select id="micSel"></select>
-          <div class="hint" data-i18n="mic.hint">用耳机，别用外放——否则模型会听到自己。</div>
-        </div>
-        <button id="btnMic" data-i18n="mic.allow">允许麦克风</button>
-      </div>
-    </div>
-  </section>
-
-  <aside>
-    <div class="card">
-      <h2 data-i18n="sec.part">生成声部</h2>
-      <div class="field">
-        <label data-i18n="f.role">角色</label>
-        <select id="role">
-          <option value="bass">Bass</option>
-          <option value="drums">Drums</option>
-          <option value="other">Other</option>
-          <option value="bass+drums">Bass + Drums</option>
-          <option value="bass+other">Bass + Other</option>
-          <option value="drums+other">Drums + Other</option>
-          <option value="bass+drums+other">Bass + Drums + Other</option>
-        </select>
-      </div>
-      <div class="field">
-        <label data-i18n="f.style">风格提示</label>
-        <input type="text" id="prompt" value="warm analog synth">
-        <div class="hint" data-i18n="f.style.hint">英文效果更好，如 funk bass / disco drums / ambient piano</div>
-      </div>
-      <div class="field">
-        <label data-i18n="f.styleg">风格强度</label>
-        <div class="rng"><input type="range" id="cfgStyle" min="-1" max="4" step="0.2" value="1.4"><output>1.4</output></div>
-      </div>
-      <div class="field">
-        <label data-i18n="f.audiog">跟随输入</label>
-        <div class="rng"><input type="range" id="cfgAudio" min="0" max="2" step="0.1" value="0.6"><output>0.6</output></div>
-      </div>
-      <div class="field">
-        <label data-i18n="f.roleg">角色强度</label>
-        <div class="rng"><input type="range" id="cfgRole" min="-1" max="4" step="0.2" value="3.6"><output>3.6</output></div>
-      </div>
-    </div>
-
-    <div class="card" style="margin-top:18px" id="settingsCard">
-      <h2 data-i18n="sec.set">设置</h2>
-      <div class="field">
-        <label data-i18n="f.lang">界面语言</label>
-        <select id="lang">
-          <option value="zh">中文</option>
-          <option value="en">English</option>
-        </select>
-      </div>
-      <div class="field">
-        <label data-i18n="f.vol">输出音量</label>
-        <div class="rng"><input type="range" id="vol" min="0" max="100" value="50"><output>50</output></div>
-        <div class="hint" data-i18n="f.vol.hint">模型输出约 -2..2，默认取一半。</div>
-      </div>
-      <div class="field">
-        <label data-i18n="f.buf">播放缓冲</label>
-        <div class="rng"><input type="range" id="buf" min="80" max="500" step="20" value="200"><output>200</output></div>
-        <div class="hint" data-i18n="f.buf.hint">越大越抗卡顿，代价是延迟。200ms 起步。</div>
-      </div>
-      <div class="field">
-        <label data-i18n="f.addr">服务地址</label>
-        <input type="text" id="addr" placeholder="ws://127.0.0.1:7383">
-      </div>
-      <button id="btnReconnect" data-i18n="btn.reconnect" style="width:100%">重新连接</button>
-    </div>
-  </aside>
+  <footer>
+    <span data-i18n="foot.based">基于 Google Magenta RealTime 3（权重 CC-BY-4.0，代码 Apache-2.0）</span> ·
+    <a href="https://github.com/superalp1985/Music-M.rs" target="_blank" rel="noopener">superalp1985/Music-M.rs</a> ·
+    <a href="https://github.com/Gitguy268/Music-M.rs" target="_blank" rel="noopener">上游 Rust 实现</a> ·
+    <a href="https://huggingface.co/google/magenta-realtime-3" target="_blank" rel="noopener">google/magenta-realtime-3</a>
+  </footer>
 </main>
 
-<footer>
-  <span data-i18n="foot.based">基于 Google Magenta RealTime 3（CC-BY-4.0 权重 / Apache-2.0 代码）</span>
-  <span class="sep">·</span>
-  <a href="https://github.com/superalp1985/Music-M.rs" target="_blank" rel="noopener">GitHub · superalp1985/Music-M.rs</a>
-  <span class="sep">·</span>
-  <a href="https://github.com/magenta/magenta-realtime" target="_blank" rel="noopener">上游 Magenta</a>
-  <span class="sep">·</span>
-  <span class="mono" id="build"></span>
-</footer>
-
-<div id="langModal">
-  <div class="modal">
-    <h3>Choose your language</h3>
-    <p>选择界面语言 · 之后可在设置里随时切换</p>
-    <div class="langs">
-      <button data-pick="zh">中文<small>简体中文</small></button>
-      <button data-pick="en">English<small>English</small></button>
-    </div>
+<div id="langPick" class="hide">
+  <div class="box">
+    <h2>Language / 语言</h2>
+    <p>Choose once, change it later in settings.</p>
+    <div class="row2"><button data-pick="zh">中文</button><button data-pick="en">English</button></div>
   </div>
 </div>
 
 <script>
 "use strict";
-/* ---------------------------------------------------------------- i18n */
 const I18N = {
   zh: {
-    "tagline":"Google Magenta RealTime 3 · 本地实时伴奏",
-    "conn.idle":"未连接","conn.connecting":"连接中…","conn.ready":"就绪","conn.playing":"演奏中","conn.err":"连接失败",
-    "btn.settings":"设置","sec.play":"演奏","btn.start":"开始","btn.stop":"停止","chk.record":"录制输出",
-    "btn.download":"下载 WAV","scope.in":"输入","scope.out":"伴奏",
-    "st.frame":"每帧耗时","st.rtf":"实时比 RTF","st.late":"迟到帧","st.worst":"最坏延迟",
-    "sec.src":"输入源","src.file":"音频文件","src.mic":"麦克风 / 声卡",
-    "drop.hint":"把 WAV / MP3 拖到这里，或点击选择。建议用干净的干声或单件乐器。",
+    tagline:"Google Magenta RealTime 3 本地实时伴奏。音频不会离开这台电脑。",
+    "sec.play":"演奏","btn.start":"开始","btn.stop":"停止","chk.record":"录制","chk.mix":"混入原声","btn.save":"保存 WAV",
+    "st.idle":"未连接","st.connecting":"连接中","st.ready":"就绪","st.playing":"演奏中","st.err":"连接失败",
+    "st.frame":"每帧","st.rtf":"实时比","st.late":"迟到帧","st.worst":"最差",
+    "scope.in":"输入","scope.out":"伴奏","sec.src":"输入","src.file":"音频文件","src.mic":"麦克风 / 声卡",
+    "drop.hint":"拖入 WAV / MP3，或点击选择。干声、单件乐器、短循环都可以。",
+    "chk.loop":"循环播放输入（先让它跟上，再叠着弹）",
     "mic.device":"输入设备","mic.hint":"用耳机，别用外放——否则模型会听到自己。","mic.allow":"允许麦克风",
-    "sec.part":"生成声部","f.role":"角色","f.style":"风格提示",
-    "f.style.hint":"英文效果更好，如 funk bass / disco drums / ambient piano",
-    "f.styleg":"风格强度","f.audiog":"跟随输入","f.roleg":"角色强度",
-    "sec.set":"设置","f.lang":"界面语言","f.vol":"输出音量","f.vol.hint":"模型输出约 -2..2，默认取一半。",
-    "f.buf":"播放缓冲","f.buf.hint":"越大越抗卡顿，代价是延迟。200ms 起步。","f.addr":"服务地址",
-    "btn.reconnect":"重新连接",
-    "foot.based":"基于 Google Magenta RealTime 3（CC-BY-4.0 权重 / Apache-2.0 代码）",
-    "log.needfile":"先选一个音频文件，或允许麦克风。","log.decoding":"正在解码音频…",
-    "log.loaded":"已载入 {s} 秒音频，{ch} 声道","log.starting":"已发送开始指令…",
-    "log.nostart":"服务未就绪","log.stopped":"已停止","log.micfail":"麦克风不可用：{e}",
-    "log.rec":"开始录制输出","log.got":"已收到 {n} 帧"
+    "sec.part":"生成的乐器","part.bass":"低音","part.drums":"鼓","part.other":"和弦 / 其他",
+    "parts.hint":"模型只有这三个声部；other 内含钢琴、吉他、弦乐、人声，一条流。",
+    "sec.style":"风格","f.style":"提示词","f.style.hint":"上面是预设，也可以直接改。写具体乐器比写形容词有效。",
+    "sec.set":"设置","f.lang":"界面语言","adv.summary":"高级：引导与采样",
+    "f.styleg":"风格强度","f.audiog":"跟随输入","f.roleg":"声部强度","f.levels":"风格层数",
+    "f.vol":"输出音量","f.buf":"播放缓冲","f.addr":"服务地址","btn.reconnect":"重新连接",
+    "foot.based":"基于 Google Magenta RealTime 3（权重 CC-BY-4.0，代码 Apache-2.0）",
+    "log.needinput":"先选文件，或允许麦克风。","log.decoding":"解码中…","log.loaded":"已载入 {d} 秒，{ch} 声道",
+    "log.loop":"循环播放，一轮 {n} 帧","log.start":"已发送开始指令…","log.notready":"服务未就绪",
+    "log.stop":"已停止","log.micfail":"麦克风不可用：{e}","log.rec":"录制中"
   },
   en: {
-    "tagline":"Google Magenta RealTime 3 · live accompaniment, on your machine",
-    "conn.idle":"disconnected","conn.connecting":"connecting…","conn.ready":"ready","conn.playing":"playing","conn.err":"connection failed",
-    "btn.settings":"Settings","sec.play":"Transport","btn.start":"Start","btn.stop":"Stop","chk.record":"Record output",
-    "btn.download":"Download WAV","scope.in":"Input","scope.out":"Accompaniment",
-    "st.frame":"ms per frame","st.rtf":"RTF","st.late":"late frames","st.worst":"worst lateness",
-    "sec.src":"Input source","src.file":"Audio file","src.mic":"Microphone / interface",
-    "drop.hint":"Drop a WAV or MP3 here, or click to choose. A dry stem or a single instrument works best.",
+    tagline:"Google Magenta RealTime 3 accompaniment, on this computer. Audio never leaves the machine.",
+    "sec.play":"Transport","btn.start":"Start","btn.stop":"Stop","chk.record":"Record","chk.mix":"Mix in input","btn.save":"Save WAV",
+    "st.idle":"disconnected","st.connecting":"connecting","st.ready":"ready","st.playing":"playing","st.err":"connection failed",
+    "st.frame":"per frame","st.rtf":"RTF","st.late":"late frames","st.worst":"worst",
+    "scope.in":"Input","scope.out":"Accompaniment","sec.src":"Input","src.file":"Audio file","src.mic":"Microphone / interface",
+    "drop.hint":"Drop a WAV or MP3, or click to choose. A dry stem, one instrument, or a short loop all work.",
+    "chk.loop":"Loop the input (let it lock on, then play over it)",
     "mic.device":"Input device","mic.hint":"Use headphones, not speakers — the model will hear itself.","mic.allow":"Allow microphone",
-    "sec.part":"Generated part","f.role":"Role","f.style":"Style prompt",
-    "f.style.hint":"Short English prompts work best: funk bass / disco drums / ambient piano",
-    "f.styleg":"Style guidance","f.audiog":"Follow input","f.roleg":"Role guidance",
-    "sec.set":"Settings","f.lang":"Language","f.vol":"Output volume","f.vol.hint":"The model outputs about -2..2; half is a safe start.",
-    "f.buf":"Playback buffer","f.buf.hint":"More buffer absorbs stutter, at the cost of latency. 200 ms to start.","f.addr":"Server address",
-    "btn.reconnect":"Reconnect",
-    "foot.based":"Built on Google Magenta RealTime 3 (CC-BY-4.0 weights / Apache-2.0 code)",
-    "log.needfile":"Pick an audio file first, or allow the microphone.","log.decoding":"Decoding audio…",
-    "log.loaded":"Loaded {s} s of audio, {ch} channel(s)","log.starting":"Start sent…",
-    "log.nostart":"Server is not ready","log.stopped":"Stopped","log.micfail":"Microphone unavailable: {e}",
-    "log.rec":"Recording output","log.got":"Received {n} frames"
+    "sec.part":"Parts","part.bass":"bass","part.drums":"drums","part.other":"chords / other",
+    "parts.hint":"Three parts is the model's limit; `other` covers piano, guitar, strings and voice in one stream.",
+    "sec.style":"Style","f.style":"Prompt","f.style.hint":"Presets above, or write your own. Naming instruments beats adjectives.",
+    "sec.set":"Settings","f.lang":"Language","adv.summary":"Advanced: guidance and sampling",
+    "f.styleg":"Style guidance","f.audiog":"Follow input","f.roleg":"Part guidance","f.levels":"Style levels",
+    "f.vol":"Volume","f.buf":"Playback buffer","f.addr":"Server address","btn.reconnect":"Reconnect",
+    "foot.based":"Built on Google Magenta RealTime 3 (CC-BY-4.0 weights, Apache-2.0 code)",
+    "log.needinput":"Pick a file first, or allow the microphone.","log.decoding":"Decoding…","log.loaded":"Loaded {d} s, {ch} channel(s)",
+    "log.loop":"Looping, {n} frames per pass","log.start":"Start sent…","log.notready":"Server is not ready",
+    "log.stop":"Stopped","log.micfail":"Microphone unavailable: {e}","log.rec":"Recording"
   }
 };
 let lang = localStorage.getItem("mrt3.lang") || "";
-const t = (k, vars) => {
-  let s = (I18N[lang] && I18N[lang][k]) || I18N.zh[k] || k;
-  if (vars) for (const [a, b] of Object.entries(vars)) s = s.replace("{" + a + "}", b);
-  return s;
-};
+const $ = id => document.getElementById(id);
+const t = (k, v) => { let s = (I18N[lang] && I18N[lang][k]) || I18N.zh[k] || k;
+  if (v) for (const [a, b] of Object.entries(v)) s = s.replace("{" + a + "}", b); return s; };
 function applyLang() {
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
-  document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
-  document.getElementById("lang").value = lang;
-  document.getElementById("drop").textContent = t("drop.hint");
+  document.querySelectorAll("[data-i18n]").forEach(e => e.textContent = t(e.dataset.i18n));
+  $("lang").value = lang;
 }
-if (!lang) document.getElementById("langModal").classList.remove("hide");
-document.querySelectorAll("#langModal [data-pick]").forEach(b => b.onclick = () => {
+if (!lang) $("langPick").classList.remove("hide");
+document.querySelectorAll("#langPick [data-pick]").forEach(b => b.onclick = () => {
   lang = b.dataset.pick; localStorage.setItem("mrt3.lang", lang);
-  document.getElementById("langModal").classList.add("hide"); applyLang();
+  $("langPick").classList.add("hide"); applyLang();
 });
 
 /* ---------------------------------------------------------------- state */
-const $ = id => document.getElementById(id);
-const S = {
-  ws: null, ready: false, playing: false,
-  inBuf: null, inRate: 48000, frame: 0, sent: 0, timer: null,
-  ctx: null, lead: 0, t0: 0, late: 0, worst: 0, frames: 0,
-  rec: [], recOn: true, micStream: null, micNode: null, source: "file"
-};
-const SR = 48000, N = 1920;                     // 40 ms of stereo at 48 kHz
+const SR = 48000, N = 1920;
+const S = { ws:null, ready:false, playing:false, buf:null, timer:null, sent:0,
+  ctx:null, t0:0, lead:200, late:0, worst:0, frames:0, rec:[], recOn:true,
+  mic:null, node:null, source:"file", lastIn:null, total:1 };
+const log = m => { const el = $("log"), d = document.createElement("div");
+  d.textContent = m; el.appendChild(d); el.scrollTop = el.scrollHeight;
+  while (el.childElementCount > 60) el.removeChild(el.firstChild); };
+const setStatus = k => { $("status").textContent = t("st." + k); };
+// The original status line is this tool's dashboard: frame number, cost per
+// frame and the real-time multiple, all in one place.
+function narrate(ms) {
+  const rtf = ms / 40, pct = Math.round(100 * ((S.sent % S.total) / S.total));
+  $("status").textContent = `${S.frames} · ${ms.toFixed(1)} ms · ${rtf.toFixed(2)}\u00d7 · ${t("st.late")} ${S.late}` +
+    (S.total > 1 ? ` · ${pct}%` : "");
+}
 const addr = () => ($("addr").value.trim() || `ws://${location.host}`).replace(/\/$/, "");
-const log = m => { const d = document.createElement("div"); d.textContent = m;
-  const el = $("log"); el.appendChild(d); el.scrollTop = el.scrollHeight;
-  while (el.childElementCount > 80) el.removeChild(el.firstChild); };
-const setConn = (k, cls) => { const e = $("conn"); e.textContent = t("conn." + k);
-  e.className = "pill" + (cls ? " " + cls : ""); };
+const parts = () => ["bass","drums","other"].filter(p => $("p_" + p).classList.contains("on"));
+const role = () => { const p = parts(); return p.length ? p.join("+") : "masked"; };
+const cfg = () => ({ type:"config", role: role(), seed: 42,
+  prompt: [$("prompt").value.trim() || "warm pads"],
+  settings: { cfg_musiccoca:+$("cfgStyle").value, cfg_audio:+$("cfgAudio").value,
+              cfg_role:+$("cfgRole").value, style_levels:+$("cfgLevels").value } });
 
-/* ---------------------------------------------------------------- websocket */
+/* ---------------------------------------------------------------- socket */
 function connect() {
   if (S.ws) { try { S.ws.close(); } catch {} S.ws = null; }
-  S.ready = false; setConn("connecting");
-  let ws;
-  try { ws = new WebSocket(addr() + "/v1/music/live"); }
-  catch (e) { setConn("err", "err"); log(String(e)); return; }
-  ws.binaryType = "arraybuffer";
-  S.ws = ws;
-  ws.onopen = () => { setConn("connecting");
-    ws.send(JSON.stringify({ type: "config", role: $("role").value,
-      prompt: [$("prompt").value.trim() || "warm analog synth"], seed: 42,
-      settings: { cfg_musiccoca: +$("cfgStyle").value, cfg_audio: +$("cfgAudio").value,
-                  cfg_role: +$("cfgRole").value } })); };
+  S.ready = false; setStatus("connecting");
+  let ws; try { ws = new WebSocket(addr() + "/v1/music/live"); }
+  catch (e) { setStatus("err"); log(String(e)); return; }
+  ws.binaryType = "arraybuffer"; S.ws = ws;
+  ws.onopen = () => { setStatus("connecting"); ws.send(JSON.stringify(cfg())); };
   ws.onmessage = ev => {
     if (typeof ev.data === "string") {
       const m = JSON.parse(ev.data);
-      if (m.type === "ready") { S.ready = true; setConn("ready", "on"); $("btnStart").disabled = false;
-        log(`ready · ${m.model} · ${m.adapter}`); }
-      else if (m.type === "stats") { updateStats(m); }
-      else if (m.type === "error") { log("error: " + m.message); }
+      if (m.type === "ready") { S.ready = true; setStatus("ready");
+        $("btnStart").disabled = false; log("ready · " + m.adapter); }
+      else if (m.type === "stats") stats(m);
+      else if (m.type === "error") log("error: " + m.message);
       return;
     }
     onAudio(new Float32Array(ev.data));
   };
-  ws.onerror = () => { setConn("err", "err"); };
-  ws.onclose = () => { S.ready = false; if (S.playing) stop(); setConn("idle"); $("btnStart").disabled = true; };
+  ws.onerror = () => setStatus("err");
+  ws.onclose = () => { S.ready = false; if (S.playing) stop(); setStatus("idle");
+    $("btnStart").disabled = true; };
 }
 
-/* ---------------------------------------------------------------- playback */
-function audioCtx() {
-  if (!S.ctx) { S.ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: SR, latencyHint: "interactive" }); }
-  return S.ctx;
-}
-function onAudio(f32) {
+/* ---------------------------------------------------------------- audio out */
+const ctx = () => (S.ctx ||= new (window.AudioContext || window.webkitAudioContext)({ sampleRate: SR, latencyHint:"interactive" }));
+function onAudio(f) {
   const i = S.frames++;
   const lateBy = performance.now() - (S.t0 + S.lead + 40 * i);
   if (lateBy > 0) { S.late++; if (lateBy > S.worst) S.worst = lateBy; }
-  if (S.recOn) S.rec.push(f32);
-  drawScope($("cvOut"), f32, "#4ade80");
-  const ctx = audioCtx();
-  const buf = ctx.createBuffer(2, N, SR);
-  const L = buf.getChannelData(0), R = buf.getChannelData(1), g = +$("vol").value / 100;
-  for (let k = 0; k < N; k++) { L[k] = f32[2 * k] * g; R[k] = f32[2 * k + 1] * g; }
-  const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
-  const at = S.t0 / 1000 + S.lead / 1000 + 0.04 * i;
-  src.start(Math.max(ctx.currentTime, at));
-  if (S.frames % 25 === 0) $("btnDownload").disabled = S.rec.length === 0;
+  if (S.recOn) S.rec.push(f);
+  scope($("cvOut"), f, "#c2410c");
+  const c = ctx(), b = c.createBuffer(2, N, SR);
+  const L = b.getChannelData(0), R = b.getChannelData(1), g = +$("vol").value / 100;
+  const mix = $("chkMix").checked && S.lastIn;
+  for (let k = 0; k < N; k++) {
+    L[k] = f[2*k] * g + (mix ? S.lastIn[2*k] : 0);
+    R[k] = f[2*k+1] * g + (mix ? S.lastIn[2*k+1] : 0);
+  }
+  const src = c.createBufferSource(); src.buffer = b; src.connect(c.destination);
+  src.start(Math.max(c.currentTime, S.t0 / 1000 + S.lead / 1000 + 0.04 * i));
 }
 
-/* ---------------------------------------------------------------- input: file */
+/* ---------------------------------------------------------------- input */
 async function loadFile(file) {
   log(t("log.decoding"));
-  const ctx = new (window.AudioContext || window.webkitAudioContext)();
-  const data = await file.arrayBuffer();
-  const dec = await ctx.decodeAudioData(data);
-  // Resample to 48 kHz stereo so the stream matches the wire format exactly.
+  const c = new (window.AudioContext || window.webkitAudioContext)();
+  const dec = await c.decodeAudioData(await file.arrayBuffer());
   const off = new OfflineAudioContext(2, Math.ceil(dec.duration * SR), SR);
-  const src = off.createBufferSource(); src.buffer = dec; src.connect(off.destination); src.start();
-  const rendered = await off.startRendering(); await ctx.close();
-  S.inBuf = rendered; S.frame = 0;
-  $("fileName").textContent = `${file.name} · ${rendered.duration.toFixed(1)}s`;
-  log(t("log.loaded", { s: rendered.duration.toFixed(1), ch: rendered.numberOfChannels }));
+  const s = off.createBufferSource(); s.buffer = dec; s.connect(off.destination); s.start();
+  const r = await off.startRendering(); await c.close();
+  S.buf = r;
+  $("fileName").textContent = `${file.name} · ${r.duration.toFixed(2)} s`;
+  log(t("log.loaded", { d: r.duration.toFixed(1), ch: r.numberOfChannels }));
   $("btnStart").disabled = !S.ready;
 }
-
-/* ---------------------------------------------------------------- input: mic */
 async function initMic() {
   try {
-    const s = await navigator.mediaDevices.getUserMedia({ audio: {
-      deviceId: $("micSel").value || undefined, channelCount: 2, sampleRate: SR,
-      echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-    S.micStream = s;
+    S.mic = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: $("micSel").value || undefined,
+      channelCount: 2, echoCancellation:false, noiseSuppression:false, autoGainControl:false } });
     $("btnMic").textContent = "✓ " + t("mic.allow");
-    log("mic: " + (s.getAudioTracks()[0].label || "ok"));
+    log("mic: " + (S.mic.getAudioTracks()[0].label || "ok"));
   } catch (e) { log(t("log.micfail", { e: e.message })); }
 }
 async function listMics() {
   try {
     const all = await navigator.mediaDevices.enumerateDevices();
-    const ins = all.filter(d => d.kind === "audioinput");
-    $("micSel").innerHTML = ins.map(d =>
-      `<option value="${d.deviceId}">${d.label || "input " + d.deviceId.slice(0, 6)}</option>`).join("");
+    $("micSel").innerHTML = all.filter(d => d.kind === "audioinput")
+      .map(d => `<option value="${d.deviceId}">${d.label || d.deviceId.slice(0,6)}</option>`).join("");
   } catch {}
 }
 
 /* ---------------------------------------------------------------- transport */
 function start() {
-  if (!S.ready) { log(t("log.nostart")); return; }
-  if (S.source === "file" ? !S.inBuf : !S.micStream) { log(t("log.needfile")); return; }
-  audioCtx().resume();
-  S.rec = []; S.frames = 0; S.late = 0; S.worst = 0; S.sent = 0; S.frame = 0;
-  if ($("chkRec").checked) { S.recOn = true; log(t("log.rec")); } else S.recOn = false;
-  $("btnDownload").disabled = true;
-  S.playing = true;
-  $("btnStart").disabled = true; $("btnStop").disabled = false;
-  setConn("playing", "on");
-  S.lead = +$("buf").value;
-  S.t0 = performance.now();
-  S.ws.send(JSON.stringify({ type: "start" }));
-  log(t("log.starting"));
-  if (S.source === "file") streamFile(); else streamMic();
+  if (!S.ready) return log(t("log.notready"));
+  if (S.source === "file" ? !S.buf : !S.mic) return log(t("log.needinput"));
+  ctx().resume();
+  S.rec = []; S.frames = 0; S.late = 0; S.worst = 0; S.sent = 0;
+  S.recOn = $("chkRec").checked; if (S.recOn) log(t("log.rec"));
+  S.playing = true; S.lead = +$("buf").value; S.t0 = performance.now();
+  $("btnStart").disabled = true; $("btnStop").disabled = false; $("btnSave").disabled = true;
+  setStatus("playing");
+  S.ws.send(JSON.stringify({ type:"start" }));
+  log(t("log.start"));
+  S.source === "file" ? streamFile() : streamMic();
 }
-
 function streamFile() {
-  const L = S.inBuf.getChannelData(0);
-  const R = S.inBuf.numberOfChannels > 1 ? S.inBuf.getChannelData(1) : L;
-  const total = Math.min(Math.floor(L.length / N), Math.floor(1000 / 25) * 60);
+  const L = S.buf.getChannelData(0);
+  const R = S.buf.numberOfChannels > 1 ? S.buf.getChannelData(1) : L;
+  const total = Math.max(1, Math.floor(L.length / N));
+  S.total = total;
+  const loop = $("chkLoop").checked;
+  if (loop) log(t("log.loop", { n: total }));
   S.timer = setInterval(() => {
     if (!S.playing) return;
     const due = Math.floor((performance.now() - S.t0) / 40) + 1;
-    while (S.sent < Math.min(due, total)) {
-      const f = new Float32Array(N * 2), o = S.sent * N;
-      for (let k = 0; k < N; k++) { f[2 * k] = L[o + k]; f[2 * k + 1] = R[o + k]; }
-      S.ws.send(f.buffer);
-      drawScope($("cvIn"), f, "#38bdf8");
-      S.sent++;
+    while (S.sent < due) {
+      if (!loop && S.sent >= total) { stop(); return; }
+      const o = (S.sent % total) * N;
+      const f = new Float32Array(N * 2);
+      for (let k = 0; k < N; k++) { f[2*k] = L[o+k]; f[2*k+1] = R[o+k]; }
+      S.ws.send(f.buffer); scope($("cvIn"), f, "#6b6862");
+      S.lastIn = f; S.sent++;
+      $("bar").firstElementChild.style.width = (100 * ((S.sent % total) / total)) + "%";
     }
   }, 10);
 }
-
 function streamMic() {
-  const ctx = audioCtx();
-  const src = ctx.createMediaStreamSource(S.micStream);
-  const proc = ctx.createScriptProcessor(1024, 2, 2);
+  const c = ctx(), src = c.createMediaStreamSource(S.mic);
+  const proc = c.createScriptProcessor(1024, 2, 2);
   let acc = [];
   proc.onaudioprocess = e => {
     if (!S.playing) return;
@@ -475,100 +422,85 @@ function streamMic() {
     for (let i = 0; i < l.length; i++) acc.push(l[i], r[i]);
     while (acc.length >= N * 2) {
       const f = new Float32Array(acc.slice(0, N * 2)); acc = acc.slice(N * 2);
-      S.ws.send(f.buffer); drawScope($("cvIn"), f, "#38bdf8");
+      S.ws.send(f.buffer); scope($("cvIn"), f, "#6b6862"); S.lastIn = f;
     }
   };
-  src.connect(proc); proc.connect(ctx.destination); S.micNode = { src, proc };
+  src.connect(proc); proc.connect(c.destination); S.node = { src, proc };
 }
-
 function stop() {
-  S.playing = false;
-  clearInterval(S.timer); S.timer = null;
-  if (S.micNode) { try { S.micNode.src.disconnect(); S.micNode.proc.disconnect(); } catch {} S.micNode = null; }
-  if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: "stop" }));
+  S.playing = false; clearInterval(S.timer); S.timer = null;
+  if (S.node) { try { S.node.src.disconnect(); S.node.proc.disconnect(); } catch {} S.node = null; }
+  if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type:"stop" }));
   $("btnStart").disabled = !S.ready; $("btnStop").disabled = true;
-  $("btnDownload").disabled = S.rec.length === 0;
-  setConn(S.ready ? "ready" : "idle", S.ready ? "on" : "");
-  log(t("log.stopped") + (S.rec.length ? " · " + t("log.got", { n: S.rec.length }) : ""));
+  $("btnSave").disabled = S.rec.length === 0;
+  setStatus(S.ready ? "ready" : "idle"); log(t("log.stop"));
 }
 
 /* ---------------------------------------------------------------- stats */
-function updateStats(m) {
-  const ms = m.ms_per_frame || 0;
-  $("stLat").firstElementChild.nextElementSibling.innerHTML = ms.toFixed(1) + "<small>ms</small>";
-  const rtf = ms / 40;
-  const e = $("stRtf").firstElementChild.nextElementSibling;
-  e.textContent = rtf.toFixed(2);
-  $("stRtf").className = "stat " + (rtf < 0.8 ? "good" : rtf < 1 ? "warn" : "bad");
-  $("stLat").className = "stat " + (ms < 32 ? "good" : ms < 40 ? "warn" : "bad");
-  $("stLate").firstElementChild.nextElementSibling.textContent = S.late;
-  $("stLate").className = "stat " + (S.late === 0 ? "good" : S.late < 20 ? "warn" : "bad");
-  $("stWorst").firstElementChild.nextElementSibling.innerHTML = S.worst.toFixed(0) + "<small>ms</small>";
-  $("stWorst").className = "stat " + (S.worst < 50 ? "good" : S.worst < 120 ? "warn" : "bad");
+function stats(m) {
+  const ms = m.ms_per_frame || 0, rtf = ms / 40;
+  $("cFrame").querySelector(".v").innerHTML = ms.toFixed(1) + "<small>ms</small>";
+  $("cRtf").querySelector(".v").textContent = rtf.toFixed(2);
+  $("cLate").querySelector(".v").textContent = S.late;
+  $("cWorst").querySelector(".v").innerHTML = S.worst.toFixed(0) + "<small>ms</small>";
+  $("cFrame").className = "cell" + (ms < 32 ? " ok" : "");
+  $("cRtf").className = "cell" + (rtf < 0.8 ? " ok" : "");
+  $("cLate").className = "cell" + (S.late === 0 ? " ok" : "");
+  $("cWorst").className = "cell" + (S.worst < 50 ? " ok" : "");
+  narrate(ms);
 }
-
-/* ---------------------------------------------------------------- scopes */
-function drawScope(cv, f32, colour) {
-  const ctx = cv.getContext("2d"), w = cv.width, h = cv.height;
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = colour; ctx.globalAlpha = 0.9;
+function scope(cv, f, colour) {
+  const c = cv.getContext("2d"), w = cv.width, h = cv.height;
+  c.clearRect(0, 0, w, h); c.fillStyle = colour; c.globalAlpha = .8;
   const step = Math.max(1, Math.floor(N / w));
   for (let x = 0; x < w; x++) {
     let peak = 0;
-    for (let k = x * step; k < Math.min((x + 1) * step, N); k++)
-      peak = Math.max(peak, Math.abs(f32[2 * k]));
+    for (let k = x*step; k < Math.min((x+1)*step, N); k++) peak = Math.max(peak, Math.abs(f[2*k]));
     const bh = Math.min(1, peak) * (h - 2);
-    ctx.fillRect(x, (h - bh) / 2, 1, Math.max(1, bh));
+    c.fillRect(x, (h - bh) / 2, 1, Math.max(1, bh));
   }
-  ctx.globalAlpha = 1;
+  c.globalAlpha = 1;
 }
 
-/* ---------------------------------------------------------------- wav out */
-function wavBlob(chunks) {
+/* ---------------------------------------------------------------- wav */
+function wav(chunks) {
   const n = chunks.length * N, buf = new ArrayBuffer(44 + n * 4), v = new DataView(buf);
-  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
-  str(0, "RIFF"); v.setUint32(4, 36 + n * 4, true); str(8, "WAVE"); str(12, "fmt ");
-  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
-  v.setUint32(24, SR, true); v.setUint32(28, SR * 4, true); v.setUint16(32, 4, true);
-  v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 4, true);
+  const s = (o, x) => { for (let i = 0; i < x.length; i++) v.setUint8(o+i, x.charCodeAt(i)); };
+  s(0,"RIFF"); v.setUint32(4, 36 + n*4, true); s(8,"WAVE"); s(12,"fmt ");
+  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,2,true);
+  v.setUint32(24,SR,true); v.setUint32(28,SR*4,true); v.setUint16(32,4,true);
+  v.setUint16(34,16,true); s(36,"data"); v.setUint32(40, n*4, true);
   let o = 44;
-  for (const c of chunks) for (let k = 0; k < N * 2; k++) {
-    const s = Math.max(-1, Math.min(1, c[k])); v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true); o += 2;
+  for (const c of chunks) for (let k = 0; k < N*2; k++) {
+    const x = Math.max(-1, Math.min(1, c[k]));
+    v.setInt16(o, x < 0 ? x*0x8000 : x*0x7fff, true); o += 2;
   }
-  return new Blob([buf], { type: "audio/wav" });
+  return new Blob([buf], { type:"audio/wav" });
 }
 
 /* ---------------------------------------------------------------- wiring */
 $("btnStart").onclick = start;
 $("btnStop").onclick = stop;
 $("btnReconnect").onclick = connect;
-$("btnDownload").onclick = () => {
-  if (!S.rec.length) return;
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(wavBlob(S.rec));
-  a.download = `mrt3-live-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.wav`;
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-};
+$("btnSave").onclick = () => { if (!S.rec.length) return;
+  const a = document.createElement("a"); a.href = URL.createObjectURL(wav(S.rec));
+  a.download = `music-m-${new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")}.wav`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
+document.querySelectorAll(".part").forEach(el => el.onclick = () => {
+  el.classList.toggle("on"); if (S.ready) S.ws.send(JSON.stringify(cfg()));
+});
+document.querySelectorAll(".styles button").forEach(b => b.onclick = () => {
+  $("prompt").value = b.dataset.style; if (S.ready) S.ws.send(JSON.stringify(cfg()));
+});
+for (const id of ["prompt","cfgStyle","cfgAudio","cfgRole","cfgLevels"])
+  $(id).onchange = () => { if (S.ready) S.ws.send(JSON.stringify(cfg())); };
+for (const id of ["cfgStyle","cfgAudio","cfgRole","cfgLevels","vol","buf"])
+  $(id).oninput = e => e.target.nextElementSibling.textContent = e.target.value;
 $("lang").onchange = e => { lang = e.target.value; localStorage.setItem("mrt3.lang", lang); applyLang(); };
-$("vol").oninput = e => e.target.nextElementSibling.textContent = e.target.value;
-$("buf").oninput = e => e.target.nextElementSibling.textContent = e.target.value;
-for (const id of ["cfgStyle", "cfgAudio", "cfgRole"]) {
-  $(id).oninput = e => e.target.nextElementSibling.textContent = (+e.target.value).toFixed(1);
-}
-// Changing part or guidance while playing is allowed by the protocol.
-for (const id of ["role", "prompt", "cfgStyle", "cfgAudio", "cfgRole"]) {
-  $(id).onchange = () => {
-    if (!S.ready) return;
-    S.ws.send(JSON.stringify({ type: "config", role: $("role").value,
-      prompt: [$("prompt").value.trim() || "warm analog synth"],
-      settings: { cfg_musiccoca: +$("cfgStyle").value, cfg_audio: +$("cfgAudio").value,
-                  cfg_role: +$("cfgRole").value } }));
-  };
-}
-$("srcFile").onclick = () => { S.source = "file"; $("srcFile").classList.add("sel"); $("srcMic").classList.remove("sel");
-  $("paneFile").style.display = ""; $("paneMic").style.display = "none"; };
-$("srcMic").onclick = () => { S.source = "mic"; $("srcMic").classList.add("sel"); $("srcFile").classList.remove("sel");
-  $("paneFile").style.display = "none"; $("paneMic").style.display = ""; listMics(); };
+$("srcFile").onclick = () => { S.source = "file"; $("srcFile").classList.add("sel");
+  $("srcMic").classList.remove("sel"); $("paneFile").style.display = ""; $("paneMic").style.display = "none"; };
+$("srcMic").onclick = () => { S.source = "mic"; $("srcMic").classList.add("sel");
+  $("srcFile").classList.remove("sel"); $("paneFile").style.display = "none"; $("paneMic").style.display = ""; listMics(); };
 $("drop").onclick = () => $("file").click();
 $("file").onchange = e => e.target.files[0] && loadFile(e.target.files[0]);
 $("drop").ondragover = e => { e.preventDefault(); $("drop").classList.add("over"); };
@@ -578,8 +510,11 @@ $("drop").ondrop = e => { e.preventDefault(); $("drop").classList.remove("over")
 $("btnMic").onclick = initMic;
 $("addr").value = localStorage.getItem("mrt3.addr") || `ws://${location.host}`;
 $("addr").onchange = e => localStorage.setItem("mrt3.addr", e.target.value);
-$("build").textContent = "v" + (new URLSearchParams(location.search).get("v") || "0.1");
-
+addEventListener("keydown", e => {
+  if (e.code === "Space" && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) {
+    e.preventDefault(); S.playing ? stop() : start();
+  }
+});
 if (lang) { applyLang(); connect(); }
 </script>
 </body>
