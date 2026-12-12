@@ -19,6 +19,14 @@ const out = [];
 let t0 = 0, late = 0, worst = 0, sentIn = 0, timer = null;
 const BUFFER_MS = 200; // the player's buffer: audio may arrive this late before it is heard
 
+ws.onerror = (e) => console.error('socket error:', e.message || e.type || e);
+ws.onclose = (e) => { if (out.length < frames) console.error(`socket closed early: ${e.code} ${e.reason}, got ${out.length}/${frames} frames`); };
+// A refused/stalled session must not hang forever with no output.
+setTimeout(() => {
+  console.error(`timeout: got ${out.length}/${frames} frames`);
+  process.exit(1);
+}, (Number(secs) + 20) * 1000).unref?.();
+
 ws.onmessage = (ev) => {
   if (typeof ev.data === 'string') {
     const m = JSON.parse(ev.data);

@@ -339,7 +339,10 @@ async function explainOffline(){
   } else {
     $("net").textContent = t("net.offline"); $("net").style.color = "#6f6e6a";
   }
-  retry = setTimeout(connect, 2500);
+  // Only a page that is waiting for / running a take may keep grabbing the one
+  // engine session. An idle tab retrying every 2.5 s connects and then holds
+  // the model forever, so every other window gets a 409 and START looks dead.
+  if (S.pendingStart || S.playing) retry = setTimeout(connect, 2500);
 }
 function connect(){
   if (S.ws){ try{S.ws.close();}catch{} S.ws=null; }
@@ -495,6 +498,11 @@ function stop(){
     $("net").textContent = t("net.idle"); $("net").style.color = "#6f6e6a"; }, 80);
 }
 addEventListener("pagehide", () => { try { S.ws && S.ws.close(); } catch {} });
+// A tab left running in the background keeps generating frames and holds the
+// model, so any second window gets a 409. Release it as soon as it is hidden.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && S.playing) stop();
+});
 function streamFile(){
   const L=S.buf.getChannelData(0);
   const R=S.buf.numberOfChannels>1?S.buf.getChannelData(1):L;

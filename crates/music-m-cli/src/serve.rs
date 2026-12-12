@@ -16,9 +16,9 @@
 use crate::generate::{DecodeThread, style_tokens};
 use anyhow::{Context, Result};
 use music_m_core::config::{self, IN_RVQ, MASKED, STYLE_RVQ, Settings};
-use music_m_core::encoder::Encoder;
+use music_m_core::encoder::{Encoder, STFT_HOP, STFT_N};
 use music_m_core::store::Store;
-use music_m_gpu::Engine;
+use music_m_gpu::{Engine, Gpu, GpuStft};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 
@@ -323,6 +323,18 @@ fn spawn_encoder(codec: PathBuf) -> (mpsc::Sender<Option<Vec<f32>>>, mpsc::Recei
         let Ok(mut enc) = Encoder::load(&s, "", IN_RVQ) else {
             return;
         };
+        // The STFT is a 480x960 DFT with no state: the heaviest, cleanest part
+        // of the encoder to keep off the CPU. It gets a device of its own so
+        // it runs beside the transformer instead of queueing behind it.
+        // `MUSIC_M_CPU_STFT=1` restores the original path for A/B checks.
+        let gpu_stft = if std::env::var("MUSIC_M_CPU_STFT").as_deref() == Ok("1") {
+            None
+        } else {
+            pollster::block_on(Gpu::new())
+                .ok()
+                .map(|g| GpuStft::new(Arc::new(g), 8))
+        };
+        let mut buf: Vec<f32> = Vec::new();
         for msg in rx {
             // `None` starts a new session. The encoder keeps the samples it has
             // not framed yet and the convolution history behind them, so reusing
@@ -333,9 +345,42 @@ fn spawn_encoder(codec: PathBuf) -> (mpsc::Sender<Option<Vec<f32>>>, mpsc::Recei
                 if let Ok(fresh) = Encoder::load(&s, "", IN_RVQ) {
                     enc = fresh;
                 }
+                buf.clear();
                 continue;
             };
-            for c in enc.push(&pcm) {
+            let codes = match &gpu_stft {
+                Some(gs) => {
+                    buf.extend_from_slice(&pcm);
+                    let mut off = 0usize;
+                    let mut starts = Vec::new();
+                    while buf.len() - off >= STFT_N * 2 {
+                        starts.push(off);
+                        off += STFT_HOP * 2;
+                    }
+                    if starts.is_empty() {
+                        Vec::new()
+                    } else {
+                        let spec = {
+                            let windows: Vec<&[f32]> = starts
+                                .iter()
+                                .map(|&o| &buf[o..o + STFT_N * 2])
+                                .collect();
+                            gs.frames(&windows)
+                        };
+                        let spec = match spec {
+                            Ok(v) => v,
+                            Err(_) => starts
+                                .iter()
+                                .map(|&o| enc.stft_frame(&buf[o..o + STFT_N * 2]))
+                                .collect(),
+                        };
+                        buf.drain(..off);
+                        enc.push_frames(spec)
+                    }
+                }
+                None => enc.push(&pcm),
+            };
+            for c in codes {
                 if tx_codes.send(c).is_err() {
                     return;
                 }
@@ -384,6 +429,8 @@ fn live(
     )?;
 
     let mut playing = false;
+    let mut started = false;
+    let connected_at = Instant::now();
     let mut start = Instant::now();
     let mut made = 0usize;
     let mut sent = 0usize;
@@ -451,6 +498,7 @@ fn live(
                             }
                         }
                         Some("start") => {
+                            started = true;
                             eng.reset(seed);
                             dec.reset();
                             // Drop the previous take's buffered samples before the drain,
@@ -542,6 +590,12 @@ fn live(
         }
         if idle && (!playing || made >= due) {
             std::thread::sleep(Duration::from_millis(2));
+        }
+        // A stale tab that reconnected on its own never sends `start`, yet it
+        // still holds the only engine session. Release it so a fresh window can
+        // take over instead of getting a 409 forever.
+        if !started && connected_at.elapsed() >= Duration::from_secs(12) {
+            return Ok(());
         }
     }
 }
