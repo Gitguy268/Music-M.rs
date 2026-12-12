@@ -16,6 +16,10 @@ from tkinter import ttk
 
 HERE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) \
     else os.path.dirname(os.path.abspath(__file__))
+if not os.path.isfile(os.path.join(HERE, "music-m.exe")):
+    _up = os.path.dirname(HERE)
+    if os.path.isfile(os.path.join(_up, "music-m.exe")):
+        HERE = _up
 MODELS = os.path.join(HERE, "models", "Music-M.rs")
 REPO = "https://github.com/superalp1985/Music-M.rs"
 PARTS = ["Music-M-weights-A.zip", "Music-M-weights-B.zip", "Music-M-weights-C.zip"]
@@ -58,6 +62,14 @@ def desktop_dir():
     return os.path.join(os.path.expanduser("~"), "Desktop")
 
 
+def launcher_path():
+    for cand in (os.path.join(HERE, "Music-M Live.exe"),
+                 os.path.join(HERE, "Music-M Live", "Music-M Live.exe")):
+        if os.path.isfile(cand):
+            return cand
+    return os.path.join(HERE, "Music-M Live.exe")
+
+
 def make_shortcuts():
     import win32com.client
     desk = desktop_dir()
@@ -65,7 +77,7 @@ def make_shortcuts():
     shell = win32com.client.Dispatch("WScript.Shell")
 
     lnk = shell.CreateShortcut(os.path.join(desk, "Music-M Live.lnk"))
-    lnk.TargetPath = os.path.join(HERE, "Music-M Live.exe")
+    lnk.TargetPath = launcher_path()
     lnk.WorkingDirectory = HERE
     lnk.IconLocation = os.path.join(HERE, "icon.ico") + ",0"
     lnk.Description = "Music-M real-time accompaniment"
@@ -121,11 +133,11 @@ def work():
             log("  " + os.path.join(desk, "Music-M GitHub.url"))
         except Exception as e:
             log("  快捷方式创建失败：" + str(e))
-            log("  可以直接双击本目录的 Music-M Live.exe 启动。")
+            log("  可以直接双击 " + launcher_path() + " 启动。")
 
         log("")
         log("安装完成。")
-        log("启动：双击 Music-M Live.exe 或桌面上的 Music-M Live")
+        log("启动：双击 " + launcher_path() + "，或桌面上的 Music-M Live")
         q.put(("done", 0))
     except Exception as e:
         log("安装出错：" + repr(e))

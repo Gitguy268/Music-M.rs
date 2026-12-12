@@ -13,8 +13,20 @@ import sys
 import time
 
 PORT = 7383
-HERE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) \
-    else os.path.dirname(os.path.abspath(__file__))
+
+
+def app_root():
+    """安装根目录。onedir 打包时 exe 在自己的子目录里，所以要往上找一层。"""
+    d = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) \
+        else os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isfile(os.path.join(d, "music-m.exe")):
+        up = os.path.dirname(d)
+        if os.path.isfile(os.path.join(up, "music-m.exe")):
+            return up
+    return d
+
+
+HERE = app_root()
 
 
 def say(text):
@@ -54,15 +66,19 @@ def main():
 
     if not serving():
         env = dict(os.environ, MUSIC_M_DECODE_HALF="0", MUSIC_M_TRACE="1")
+        # CREATE_NO_WINDOW：服务不弹黑窗，输出改写进 server.log。
+        log = open(os.path.join(HERE, "server.log"), "a", encoding="utf-8", errors="replace")
         subprocess.Popen(
             [exe, "serve", "--model", model, "--quant", "q8", "--port", str(PORT)],
-            cwd=HERE, env=env, creationflags=subprocess.CREATE_NEW_CONSOLE)
+            cwd=HERE, env=env, stdin=subprocess.DEVNULL,
+            stdout=log, stderr=subprocess.STDOUT,
+            creationflags=subprocess.CREATE_NO_WINDOW)
         for _ in range(240):
             if serving():
                 break
             time.sleep(0.5)
         else:
-            say("服务 120 秒内没有起来，请看服务窗口里的报错。")
+            say("服务 120 秒内没有起来，详情看 server.log。")
             return 1
 
     args = [client]
