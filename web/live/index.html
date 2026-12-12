@@ -100,6 +100,13 @@
   .st{display:flex;flex-direction:column;line-height:1.25;min-width:0}
   .st .k{font-size:9px;letter-spacing:.13em;color:#5c5b57}
   .st .v{font-size:11px;color:#c9c7c2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #embedNote{position:fixed;left:50%;top:62px;transform:translateX(-50%);z-index:30;
+    display:none;align-items:center;gap:10px;background:#2a1a12;border:1px solid #5a3418;
+    color:#ffb98a;border-radius:9px;padding:8px 12px;font-size:12px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+  #embedNote.on{display:flex}
+  #embedNote button{background:var(--acc);border:0;color:#fff;border-radius:6px;
+    padding:5px 10px;font-size:11.5px;font-weight:600}
+
   #langPick{position:fixed;inset:0;background:rgba(8,8,9,.86);display:grid;place-items:center;z-index:60}
   #langPick.hide{display:none}
   #langPick .box{background:#131316;border:1px solid var(--line);border-radius:12px;
@@ -206,6 +213,11 @@
     <input type="checkbox" id="chkCam"> <span data-i18n="g.cam">显示摄像头</span></label>
 </div>
 
+<div id="embedNote">
+  <span id="embedText">麦克风在预览窗里会被浏览器拒绝，请在新标签页打开。</span>
+  <button id="embedOpen">在新标签页打开</button>
+</div>
+
 <div id="langPick" class="hide">
   <div class="box">
     <h2>Language / 语言</h2>
@@ -225,7 +237,10 @@ const I18N = {
     "g.styleg":"风格强度","g.audiog":"跟随输入","g.roleg":"声部强度","g.levels":"风格层数",
     "g.vol":"输出音量","g.buf":"播放缓冲","g.off":"延迟补偿 (ms)","g.lang":"语言",
     "g.addr":"服务地址","g.mix":"混入原声","g.cam":"显示摄像头",
-    "net.offline":"offline","net.ready":"ready","net.err":"失败"
+    "net.offline":"offline","net.ready":"ready","net.err":"失败",
+    "embed.note":"麦克风 / 摄像头在预览窗里会被浏览器拒绝（iframe 没有权限）。点右边按钮在新标签页打开，就能正常授权。",
+    "mic.denied":"权限被拒绝：在地址栏左侧的图标里允许麦克风，然后刷新。",
+    "mic.none":"没有找到麦克风设备。","mic.busy":"麦克风被其它程序占用。"
   },
   en:{
     "drop.title":"Drop audio here, or click to choose","drop.sub":"a dry stem, one instrument, or a short loop — a microphone works too",
@@ -235,7 +250,10 @@ const I18N = {
     "g.styleg":"Style guidance","g.audiog":"Follow input","g.roleg":"Part guidance","g.levels":"Style levels",
     "g.vol":"Volume","g.buf":"Playback buffer","g.off":"Latency trim (ms)","g.lang":"Language",
     "g.addr":"Server address","g.mix":"Mix in input","g.cam":"Show camera",
-    "net.offline":"offline","net.ready":"ready","net.err":"failed"
+    "net.offline":"offline","net.ready":"ready","net.err":"failed",
+    "embed.note":"The preview pane runs this page in an iframe without microphone permission, so the browser refuses. Open it in its own tab and the prompt appears.",
+    "mic.denied":"Permission denied: allow the microphone from the icon in the address bar, then reload.",
+    "mic.none":"No microphone found.","mic.busy":"The microphone is busy in another app."
   }
 };
 let lang = localStorage.getItem("mrt3.lang") || "";
@@ -369,8 +387,11 @@ async function useMic(){
     $("dropHint").classList.add("hide"); $("btnRun").disabled=!S.ready;
   }catch(e){
     console.warn("microphone:", e);
-    $("net").textContent = "mic: " + (e.name || e.message);
+    const msg = micErrorText(e);
+    $("net").textContent = msg.length > 28 ? t("net.err") : msg;
     $("net").style.color = "#ef5f21";
+    showEmbedNote(msg);
+    if (!EMBEDDED) log(micErrorText(e) + "  ·  " + await micPermission());
   }
 }
 
@@ -533,8 +554,8 @@ $("chkCam").onchange = async e => {
   if (e.target.checked && !$("cam").srcObject){
     try{ $("cam").srcObject = await navigator.mediaDevices.getUserMedia({video:true}); }
     catch(err){ console.warn("camera:", err);
-      $("net").textContent = "camera: " + (err.name || err.message);
-      $("net").style.color = "#ef5f21"; }
+      $("net").textContent = t("net.err"); $("net").style.color = "#ef5f21";
+      showEmbedNote(micErrorText(err)); }
   }
 };
 $("stage").ondragover = e => { e.preventDefault(); $("dropHint").classList.add("over"); };
@@ -542,6 +563,32 @@ $("stage").ondragleave = () => $("dropHint").classList.remove("over");
 $("stage").ondrop = e => { e.preventDefault(); $("dropHint").classList.remove("over");
   const f=e.dataTransfer.files[0]; if(f) loadFile(f); };
 $("stage").onclick = e => { if (e.target.id==="stage"||e.target.id==="cv") $("file").click(); };
+
+// 预览窗通常是 iframe，没有 allow="microphone" 时 getUserMedia 直接抛
+// NotAllowedError，连询问框都不会出现。顶层标签页则正常。
+const EMBEDDED = (() => { try { return window.self !== window.top; } catch { return true; } })();
+function showEmbedNote(text){
+  $("embedText").textContent = text;
+  $("embedNote").classList.add("on");
+}
+if (EMBEDDED) {
+  showEmbedNote(t("embed.note"));
+  $("embedOpen").onclick = () => window.open(location.href, "_blank", "noopener");
+}
+async function micPermission(){
+  try { const p = await navigator.permissions.query({ name: "microphone" }); return p.state; }
+  catch { return "unknown"; }
+}
+function micErrorText(err){
+  const name = err && err.name || "";
+  if (EMBEDDED) return t("embed.note");
+  if (name === "NotAllowedError" || name === "SecurityError")
+    return t("mic.denied");
+  if (name === "NotFoundError" || name === "DevicesNotFoundError")
+    return t("mic.none");
+  if (name === "NotReadableError") return t("mic.busy");
+  return "mic: " + (name || err.message);
+}
 
 addEventListener("keydown", e => {
   if (e.code==="Space" && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)){

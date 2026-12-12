@@ -25,6 +25,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::Message;
 
@@ -44,11 +45,21 @@ pub fn run(model: PathBuf, quant: String, host: String, port: u16) -> Result<()>
         eng.format,
         eng.llm_adapter()
     );
+    // A live session runs for minutes and needs the engine for all of it. Handling
+    // connections on the accept thread meant that while a session was open, the
+    // page, the health probe and every other request waited behind it -- so the
+    // interface could not be loaded while the interface was playing.
+    let eng = Arc::new(Mutex::new(eng));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        if let Err(e) = handle(stream, &mut eng, &model, &id, port) {
-            eprintln!("connection ended: {e:#}");
-        }
+        let eng = Arc::clone(&eng);
+        let model = model.clone();
+        let id = id.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = handle(stream, eng, &model, &id, port) {
+                eprintln!("connection ended: {e:#}");
+            }
+        });
     }
     Ok(())
 }
@@ -163,7 +174,13 @@ fn serve_ui(s: &mut TcpStream, path: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn handle(stream: TcpStream, eng: &mut Engine, model: &Path, id: &str, _port: u16) -> Result<()> {
+fn handle(
+    stream: TcpStream,
+    eng: Arc<Mutex<Engine>>,
+    model: &Path,
+    id: &str,
+    _port: u16,
+) -> Result<()> {
     let head = peek_head(&stream)?;
     let path = head
         .split_whitespace()
@@ -205,11 +222,19 @@ fn handle(stream: TcpStream, eng: &mut Engine, model: &Path, id: &str, _port: u1
     if path != "/v1/music/live" {
         return reply(stream, "404 Not Found", r#"{"error":"not found"}"#);
     }
+    // Only one session can drive the model; a second one is told so instead of
+    // queueing behind the first.
+    let mut guard = match eng.try_lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return reply(stream, "409 Conflict", r#"{"error":"a session is already running"}"#);
+        }
+    };
     let mut ws = tungstenite::accept(stream).map_err(|e| anyhow::anyhow!("handshake: {e}"))?;
     ws.get_ref()
         .set_read_timeout(Some(Duration::from_millis(2)))?;
     ws.get_ref().set_nodelay(true)?;
-    live(&mut ws, eng, model, id)
+    live(&mut ws, &mut guard, model, id)
 }
 
 /// Background helpers for one connection: the encoder (input track to codes)
