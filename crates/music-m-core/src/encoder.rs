@@ -7,9 +7,15 @@ use crate::store::Store;
 use anyhow::{Result, anyhow};
 use std::borrow::Cow;
 
-const N_FFT: usize = 960;
-const HOP: usize = 480;
-const BINS: usize = 480;
+/// STFT geometry, exported so an offloaded STFT produces frames the encoder
+/// accepts without the caller hard-coding them.
+pub const STFT_N: usize = 960;
+pub const STFT_HOP: usize = 480;
+pub const STFT_BINS: usize = 480;
+
+const N_FFT: usize = STFT_N;
+const HOP: usize = STFT_HOP;
+const BINS: usize = STFT_BINS;
 
 /// Time and frequency strides of encoder_0..encoder_6.
 const STRIDES: [(usize, usize); 7] = [(1, 2), (1, 2), (1, 3), (1, 2), (1, 2), (2, 2), (2, 1)];
@@ -277,6 +283,18 @@ impl<'a> Encoder<'a> {
                 spec.push(self.stft_frame(&self.buf[..N_FFT * 2]));
                 self.buf.drain(..HOP * 2);
             }
+            self.embed_frames(&spec)
+                .iter()
+                .map(|e| self.quantize(e))
+                .collect()
+        })
+    }
+
+    /// Pushes STFT frames computed elsewhere (the GPU STFT, for example)
+    /// through the network and quantizer. The caller owns the sample buffer;
+    /// the encoder's own `buf` stays empty in that mode.
+    pub fn push_frames(&mut self, spec: Vec<Frame>) -> Vec<Vec<i32>> {
+        crate::pools::with_encode(|| {
             self.embed_frames(&spec)
                 .iter()
                 .map(|e| self.quantize(e))

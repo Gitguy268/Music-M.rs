@@ -50,12 +50,28 @@ pub(crate) fn elu(frames: &[Frame]) -> Vec<Frame> {
 /// Counters for the codec's matrix multiplies, so a slow path can be traced to
 /// kernel shape rather than guessed at. Off unless someone reads them.
 pub mod gemm_stats {
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     pub static CALLS: AtomicUsize = AtomicUsize::new(0);
     /// Calls whose row count is small enough that a tuned kernel cannot fill its pipeline.
     pub static NARROW: AtomicUsize = AtomicUsize::new(0);
     pub static MACS: AtomicU64 = AtomicU64::new(0);
+
+    static LOG: AtomicBool = AtomicBool::new(false);
+    /// `(m, k, n, rsa, rsc)` — the strides matter: a causal conv's A rows
+    /// overlap, so its leading dimension is smaller than k.
+    static SHAPES: Mutex<Vec<(usize, usize, usize, usize, usize)>> = Mutex::new(Vec::new());
+
+    /// Testing aid: record the exact GEMM shapes of one decode/encode frame,
+    /// so a GPU offload benchmark measures the real workload. Off by default.
+    pub fn log_shapes(on: bool) {
+        LOG.store(on, Ordering::Relaxed);
+    }
+
+    pub fn take_shapes() -> Vec<(usize, usize, usize, usize, usize)> {
+        std::mem::take(&mut *SHAPES.lock().unwrap())
+    }
 
     pub fn reset() {
         CALLS.store(0, Ordering::Relaxed);
@@ -72,12 +88,15 @@ pub mod gemm_stats {
         )
     }
 
-    pub(crate) fn record(m: usize, k: usize, n: usize) {
+    pub(crate) fn record(m: usize, k: usize, n: usize, rsa: usize, rsc: usize) {
         CALLS.fetch_add(1, Ordering::Relaxed);
         if m <= 16 {
             NARROW.fetch_add(1, Ordering::Relaxed);
         }
         MACS.fetch_add((m as u64) * (k as u64) * (n as u64), Ordering::Relaxed);
+        if LOG.load(Ordering::Relaxed) {
+            SHAPES.lock().unwrap().push((m, k, n, rsa, rsc));
+        }
     }
 }
 
@@ -97,7 +116,7 @@ fn gemm_acc(
     if m == 0 {
         return;
     }
-    gemm_stats::record(m, k, n);
+    gemm_stats::record(m, k, n, rsa, rsc);
     assert!(a.len() > (m - 1) * rsa + k - 1 && b.len() >= k * n && c.len() > (m - 1) * rsc + n - 1);
     #[cfg(target_os = "macos")]
     if !matches!(std::env::var("MUSIC_M_NO_ACCELERATE").as_deref(), Ok("1")) {
@@ -494,7 +513,7 @@ fn gemm_out(m: usize, k: usize, n: usize, a: &[f32], rsa: usize, b: &[f32], c: &
     if m == 0 || n == 0 {
         return;
     }
-    gemm_stats::record(m, k, n);
+    gemm_stats::record(m, k, n, rsa, rsc);
     #[cfg(not(target_arch = "wasm32"))]
     {
         // SAFETY: bounds mirror `gemm_acc`; `read_dst` is false so the stale
@@ -530,6 +549,21 @@ fn gemm_out(m: usize, k: usize, n: usize, a: &[f32], rsa: usize, b: &[f32], c: &
         }
         gemm_acc(m, k, n, a, rsa, b, c, rsc);
     }
+}
+
+/// Testing aid: the very CPU kernel a GPU offload would replace, with the
+/// same strides and accumulation as the codec. `c` must already hold the bias.
+pub fn gemm_cpu_ref(
+    m: usize,
+    k: usize,
+    n: usize,
+    a: &[f32],
+    rsa: usize,
+    b: &[f32],
+    c: &mut [f32],
+    rsc: usize,
+) {
+    gemm_acc(m, k, n, a, rsa, b, c, rsc);
 }
 
 pub(crate) fn pointwise(conv: &Conv, frames: &[Frame]) -> Vec<Frame> {

@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use generate::GenerateArgs;
 
+mod gemmbench;
 mod generate;
 mod jitter;
 mod serve;
@@ -86,6 +87,25 @@ enum Cmd {
         #[arg(long)]
         json: Option<PathBuf>,
     },
+    /// Measure whether the codec's GEMMs are worth moving to the GPU.
+    Gemmbench {
+        /// Model folder (holds spectrostream/codec.safetensors).
+        #[arg(long, default_value = "model")]
+        model: PathBuf,
+        /// Timing iterations per shape and kernel.
+        #[arg(long, default_value_t = 12)]
+        iters: usize,
+        /// Dispatches per command buffer when measuring a resident frame graph.
+        #[arg(long, default_value_t = 32)]
+        reps: usize,
+        /// Also load the transformer and measure a full frame beside it, on a
+        /// second GPU queue (needs q8 weights in the model folder).
+        #[arg(long)]
+        engine: bool,
+        /// Write the full per-shape measurements to this JSON file.
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
     /// Check a WAV: loudness, clipping and MusicCoCa similarity to text prompts.
     Score {
         #[arg(long, default_value = "model")]
@@ -143,6 +163,13 @@ fn main() -> Result<()> {
             host,
             port,
         } => serve::run(model, quant, host, port),
+        Cmd::Gemmbench {
+            model,
+            iters,
+            reps,
+            engine,
+            json,
+        } => gemmbench::run(&model, iters, reps, engine, json.as_deref()),
         Cmd::Score {
             model,
             audio,
