@@ -31,6 +31,23 @@ use tungstenite::Message;
 
 const LEAD: usize = 3;
 
+/// 是否已有会话占着模型。页面用它解释「为什么连不上」，
+/// 而不是只显示一个离线状态。
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct BusyGuard;
+impl BusyGuard {
+    fn take() -> Self {
+        BUSY.store(true, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub fn run(model: PathBuf, quant: String, host: String, port: u16) -> Result<()> {
     anyhow::ensure!(
         host == "127.0.0.1" || host == "localhost" || host == "::1",
@@ -216,6 +233,11 @@ fn handle(
                     .to_string(),
             ),
             "/health" => reply(s, "200 OK", r#"{"ok":true}"#),
+            "/v1/status" => reply(
+                s,
+                "200 OK",
+                &json!({"busy": BUSY.load(std::sync::atomic::Ordering::Relaxed)}).to_string(),
+            ),
             _ => reply(s, "404 Not Found", r#"{"error":"not found"}"#),
         };
     }
@@ -230,6 +252,7 @@ fn handle(
             return reply(stream, "409 Conflict", r#"{"error":"a session is already running"}"#);
         }
     };
+    let _busy = BusyGuard::take();
     let mut ws = tungstenite::accept(stream).map_err(|e| anyhow::anyhow!("handshake: {e}"))?;
     ws.get_ref()
         .set_read_timeout(Some(Duration::from_millis(2)))?;
