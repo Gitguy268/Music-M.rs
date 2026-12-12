@@ -166,6 +166,7 @@
     <div class="st"><span class="k">CHANNEL</span><span class="v" id="stCh">—</span></div>
     <div class="st"><span class="k">OUTPUT</span><span class="v" id="stOut">System output</span></div>
     <div class="grow"></div>
+    <div class="st" style="min-width:66px"><span class="k" data-i18n="st.depth">缓冲</span><span class="v mono" id="stDepth">—</span></div>
     <div class="st" style="min-width:74px"><span class="k" data-i18n="st.frame">每帧</span><span class="v mono" id="stMs">—</span></div>
     <div class="st" style="min-width:60px"><span class="k" data-i18n="st.rtf">实时比</span><span class="v mono" id="stRtf">—</span></div>
     <div class="st" style="min-width:52px"><span class="k" data-i18n="st.late">迟到</span><span class="v mono" id="stLate">—</span></div>
@@ -224,7 +225,7 @@ const I18N = {
     "drop.title":"拖入音频，或点击选择","drop.sub":"干声 / 单件乐器 / 短循环 · 也可以用麦克风",
     "p.current":"CURRENT PROMPT · PRESET","p.roles":"ACTIVE ROLES",
     "role.auto":"AUTO","role.drums":"鼓","role.bass":"贝斯","role.other":"其他",
-    "st.frame":"每帧","st.rtf":"实时比","st.late":"迟到",
+    "st.depth":"缓冲","st.frame":"每帧","st.rtf":"实时比","st.late":"迟到",
     "g.styleg":"风格强度","g.audiog":"跟随输入","g.roleg":"声部强度","g.levels":"风格层数",
     "g.vol":"输出音量","g.buf":"播放缓冲","g.bufAuto":"自动（按掉帧情况自己调，记住结果）","g.off":"对齐补偿 (ms)","g.offHint":"模型天生前瞻 320ms，这里补的是你声卡的往返。听着慢半拍就往负方向拖。","g.lang":"语言",
     "g.addr":"服务地址","g.mix":"混入原声",
@@ -239,7 +240,7 @@ const I18N = {
     "drop.title":"Drop audio here, or click to choose","drop.sub":"a dry stem, one instrument, or a short loop — a microphone works too",
     "p.current":"CURRENT PROMPT · PRESET","p.roles":"ACTIVE ROLES",
     "role.auto":"AUTO","role.drums":"DRUMS","role.bass":"BASS","role.other":"OTHER",
-    "st.frame":"per frame","st.rtf":"RTF","st.late":"late",
+    "st.depth":"buffer","st.frame":"per frame","st.rtf":"RTF","st.late":"late",
     "g.styleg":"Style guidance","g.audiog":"Follow input","g.roleg":"Part guidance","g.levels":"Style levels",
     "g.vol":"Volume","g.buf":"Playback buffer","g.bufAuto":"Auto (adapts to dropouts, remembers)","g.off":"Alignment (ms)","g.offHint":"The model looks 320 ms ahead by design; this trims your own round trip.","g.lang":"Language",
     "g.addr":"Server address","g.mix":"Mix in input",
@@ -368,7 +369,17 @@ function connect(){
 const ctx = () => (S.ctx ||= new (window.AudioContext||window.webkitAudioContext)({sampleRate:SR, latencyHint:"interactive"}));
 function onAudio(f){
   const i=S.frames++;
-  const lateBy = performance.now() - (S.t0 + S.lead + S.off + S.leadShift + 40*i);
+  const ac = ctx();
+  // 队列式排期：接着上一帧的结束点往后放，而不是按帧号硬算时间。
+  // 硬算的问题是，服务端只要持续慢于实时，落后就会累积成几秒，永远追不回。
+  const lead = (S.lead + S.off + S.leadShift) / 1000;
+  if (!S.nextAt || S.nextAt < ac.currentTime - 0.3) S.nextAt = ac.currentTime + lead;
+  const starved = S.nextAt <= ac.currentTime + 0.002;
+  const at = Math.max(S.nextAt, ac.currentTime);
+  S.nextAt = at + 0.04;
+  const slack = (S.nextAt - ac.currentTime - 0.04) * 1000;
+  S.depthMs = slack;
+  const lateBy = starved ? 1 : -slack;
   if (lateBy>0){
     S.late++; S.underruns++; if(lateBy>S.worst) S.worst=lateBy;
     // 自动模式：真的迟到了就把余量抬一档，抬完立刻对后续帧生效。
@@ -378,6 +389,8 @@ function onAudio(f){
     }
   }
   if (S.recOn) S.rec.push(f);
+  $("stDepth").textContent = Math.round(slack) + " ms";
+  $("stDepth").style.color = slack < 20 ? "#ef5f21" : (slack < 80 ? "#e8b44a" : "#3ddc84");
   pushRing("outRing","outPos","outFill",f);
   const c=ctx(), b=c.createBuffer(2,N,SR);
   const L=b.getChannelData(0), R=b.getChannelData(1), g=+$("vol").value/100;
@@ -387,7 +400,7 @@ function onAudio(f){
     R[k]=f[2*k+1]*g + (mix?S.lastIn[2*k+1]:0);
   }
   const src=c.createBufferSource(); src.buffer=b; src.connect(c.destination);
-  src.start(Math.max(c.currentTime, S.t0/1000 + (S.lead+S.off+S.leadShift)/1000 + 0.04*i));
+  src.start(at);
 }
 function pushRing(ringKey, posKey, fillKey, f){
   const ring=S[ringKey]; let pos=S[posKey];
@@ -455,7 +468,12 @@ function doStart(){
   S.leadShift = 0; S.underruns = 0;
   S.off = +$("off").value;
   $("vBuf").textContent = S.lead;
-  S.t0=performance.now(); S.t0wall=Date.now();
+  // 关键：播放时间必须用 AudioContext 的时钟（从 0 起算的秒），
+  // 不能用 performance.now()（页面运行毫秒）。两者基准不同，混用会
+  // 把每帧排到几十秒之后，然后一次性全部触发——就是那个吓人的卡顿。
+  const ac = ctx();
+  S.nextAt = ac.currentTime + (S.lead + S.off) / 1000;
+  S.t0wall=Date.now();
   $("btnRun").className="pillbtn stop"; $("runText").textContent="STOP"; $("runIcon").textContent="■";
   $("btnSave").disabled=true;
   S.ws.send(JSON.stringify({type:"start"}));
@@ -703,7 +721,7 @@ document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   lang=b.dataset.pick; localStorage.setItem("mrt3.lang",lang);
   $("langPick").classList.add("hide"); applyLang();
 });
-const BUILD = "2026-12-12·17";
+const BUILD = "2026-12-12·19";
 $("build").textContent = BUILD;
 renderPresets(); renderRoles();
 if (lang) { applyLang(); }
