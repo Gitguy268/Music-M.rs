@@ -100,6 +100,69 @@ fn reply(mut s: TcpStream, status: &str, body: &str) -> Result<()> {
     Ok(())
 }
 
+/// Static UI, taken from the first of these that exists: `$MUSIC_M_UI`, `./ui`
+/// beside the working directory, `ui` next to the executable, or the repository
+/// checkout this binary was built from.
+fn ui_dir() -> Option<std::path::PathBuf> {
+    let mut tried: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("MUSIC_M_UI") {
+        tried.push(std::path::PathBuf::from(dir));
+    }
+    tried.push(std::path::PathBuf::from("ui"));
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        tried.push(dir.join("ui"));
+        tried.push(dir.join("../../web/live"));
+    }
+    tried.push(std::path::PathBuf::from("web/live"));
+    tried.into_iter().find(|p| p.join("index.html").is_file())
+}
+
+fn content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("ico") => "image/x-icon",
+        Some("wav") => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Serves the page and its assets. Returns whether the request was handled.
+fn serve_ui(s: &mut TcpStream, path: &str) -> Result<bool> {
+    let Some(dir) = ui_dir() else {
+        return Ok(false);
+    };
+    let rel = match path {
+        "/" | "/live" | "/live/" | "/index.html" => "index.html",
+        p => match p.strip_prefix("/live/") {
+            Some(rest) => rest,
+            None => return Ok(false),
+        },
+    };
+    // Refuse anything that could escape the UI directory.
+    if rel.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
+        return Ok(false);
+    }
+    let file = dir.join(rel);
+    let Ok(body) = std::fs::read(&file) else {
+        return Ok(false);
+    };
+    write!(
+        s,
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        content_type(&file),
+        body.len()
+    )?;
+    s.write_all(&body)?;
+    Ok(true)
+}
+
 fn handle(stream: TcpStream, eng: &mut Engine, model: &Path, id: &str, _port: u16) -> Result<()> {
     let head = peek_head(&stream)?;
     let path = head
@@ -125,6 +188,9 @@ fn handle(stream: TcpStream, eng: &mut Engine, model: &Path, id: &str, _port: u1
         let mut s = stream;
         let mut sink = [0u8; 8192];
         let _ = s.read(&mut sink);
+        if serve_ui(&mut s, &path)? {
+            return Ok(());
+        }
         return match path.as_str() {
             "/v1/models" => reply(
                 s,
