@@ -109,7 +109,7 @@
 <body>
 <div id="app">
   <div id="top">
-    <button id="btnRun" class="pillbtn stop" disabled><span id="runIcon">●</span><span id="runText">START</span></button>
+    <button id="btnRun" class="pillbtn stop"><span id="runIcon">●</span><span id="runText">START</span></button>
     <button class="iconbtn" id="btnRec" title="record" style="color:#ef5f21">◉</button>
     <button class="iconbtn" id="btnSave" title="save wav" disabled>⤓</button>
     <span id="clock" class="mono" style="color:#b9b7b2;font-size:12px">0:00</span>
@@ -225,7 +225,7 @@ const I18N = {
     "g.styleg":"风格强度","g.audiog":"跟随输入","g.roleg":"声部强度","g.levels":"风格层数",
     "g.vol":"输出音量","g.buf":"播放缓冲","g.off":"延迟补偿 (ms)","g.lang":"语言",
     "g.addr":"服务地址","g.mix":"混入原声",
-    "net.offline":"offline","net.ready":"ready","net.err":"失败",
+    "net.offline":"offline","net.idle":"空闲（点开始会自动连接）","net.ready":"ready","net.err":"失败",
     "embed.note":"麦克风在预览窗里会被浏览器拒绝（iframe 没有权限）。点右边按钮在新标签页打开，就能正常授权。",
     "net.busy":"模型被占用","net.wait":"等待连接",
     "net.busyHint":"另一个窗口正在使用模型（一次只能跑一个会话）。关掉那个窗口，这里会自动连上。",
@@ -240,7 +240,7 @@ const I18N = {
     "g.styleg":"Style guidance","g.audiog":"Follow input","g.roleg":"Part guidance","g.levels":"Style levels",
     "g.vol":"Volume","g.buf":"Playback buffer","g.off":"Latency trim (ms)","g.lang":"Language",
     "g.addr":"Server address","g.mix":"Mix in input",
-    "net.offline":"offline","net.ready":"ready","net.err":"failed",
+    "net.offline":"offline","net.idle":"idle (Start connects)","net.ready":"ready","net.err":"failed",
     "embed.note":"The preview pane runs this page in an iframe without microphone permission, so the browser refuses. Open it in its own tab and the prompt appears.",
     "net.busy":"model busy","net.wait":"waiting",
     "net.busyHint":"Another window is using the model — only one session can run. Close it and this page reconnects by itself.",
@@ -330,7 +330,7 @@ async function explainOffline(){
 }
 function connect(){
   if (S.ws){ try{S.ws.close();}catch{} S.ws=null; }
-  S.ready=false; $("net").textContent=t("net.offline"); $("net").style.color="#6f6e6a";
+  S.ready=false; $("net").textContent=t("net.idle"); $("net").style.color="#6f6e6a";
   let ws; try{ ws=new WebSocket(addr()+"/v1/music/live"); }
   catch(e){ $("net").textContent=t("net.err"); return; }
   ws.binaryType="arraybuffer"; S.ws=ws;
@@ -394,7 +394,7 @@ async function loadFile(file){
   $("dropHint").classList.add("hide");
   $("stIn").textContent=file.name;
   $("stCh").textContent=S.buf.numberOfChannels>1?"Stereo":"Mono";
-  $("btnRun").disabled=!S.ready;
+  $("btnRun").disabled=false;
 }
 async function useMic(){
   try{
@@ -404,8 +404,8 @@ async function useMic(){
     const tr=S.mic.getAudioTracks()[0];
     $("stIn").textContent=tr.label||"microphone"; $("stCh").textContent="Stereo";
     $("dropHint").classList.add("hide");
-    $("btnRun").disabled = !S.ready;
-    if (!S.ready) { $("net").textContent = t("net.wait"); $("net").style.color = "#e8b44a"; }
+    $("btnRun").disabled = false;
+    if (!S.ready) { $("net").textContent = t("net.idle"); $("net").style.color = "#6f6e6a"; }
   }catch(e){
     console.warn("microphone:", e);
     const msg = micErrorText(e);
@@ -448,7 +448,8 @@ function stop(){
   $("btnSave").disabled = S.rec.length===0;
   // 松开模型，别的窗口就能用；下次点开始会重新连。
   setTimeout(() => { try { S.ws && S.ws.close(); } catch {} S.ready = false;
-    $("btnRun").disabled = false; }, 80);
+    $("btnRun").disabled = false;
+    $("net").textContent = t("net.idle"); $("net").style.color = "#6f6e6a"; }, 80);
 }
 addEventListener("pagehide", () => { try { S.ws && S.ws.close(); } catch {} });
 function streamFile(){
@@ -661,12 +662,11 @@ if(!lang) $("langPick").classList.remove("hide");
 document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   lang=b.dataset.pick; localStorage.setItem("mrt3.lang",lang);
   $("langPick").classList.add("hide"); applyLang();
-  if (!S.ws) connect();
 });
-const BUILD = "2026-12-12·12";
+const BUILD = "2026-12-12·14";
 $("build").textContent = BUILD;
 renderPresets(); renderRoles();
-if (lang) { applyLang(); connect(); }
+if (lang) { applyLang(); }
 requestAnimationFrame(frame);
 </script>
 </body>
