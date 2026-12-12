@@ -189,8 +189,8 @@
     <input type="range" id="cfgLev" min="0" max="12" step="1" value="12"></label>
   <label data-i18n="g.vol"> <span class="val" id="vVol">50</span>
     <input type="range" id="vol" min="0" max="100" value="50"></label>
-  <label data-i18n="g.buf"> <span class="val" id="vBuf">200</span>
-    <input type="range" id="buf" min="80" max="500" step="20" value="200"></label>
+  <label data-i18n="g.buf"> <span class="val" id="vBuf">150</span>
+    <input type="range" id="buf" min="60" max="400" step="20" value="150"></label>
   <label data-i18n="g.off"> <span class="val" id="vOff">0</span>
     <input type="range" id="off" min="-100" max="200" step="10" value="0"></label>
   <label data-i18n="g.lang">
@@ -299,8 +299,12 @@ for (const k of ["auto","drums","bass","other"]) {
 /* ---------------------------------------------------------------- state */
 const SR=48000, N=1920, LANE_SEC=12, LANE=Math.round(LANE_SEC*SR);
 const S = { ws:null, ready:false, playing:false, buf:null, timer:null, sent:0, total:1,
-  ctx:null, t0:0, lead:200, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
-  mic:null, node:null, source:"file", lastIn:null, inHist:[], outHist:[], t0wall:0 };
+  ctx:null, t0:0, lead:150, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
+  mic:null, node:null, source:"file", lastIn:null, t0wall:0, pendingStart:false,
+  // 波形用固定长度环形缓冲：splice 每帧要搬上百万个元素，会把主线程塞满，
+  // 音频调度跟着断掉——这就是断续的来源之一。
+  inRing:new Float32Array(LANE*2), inPos:0, inFill:0,
+  outRing:new Float32Array(LANE*2), outPos:0, outFill:0 };
 const addr = () => ($("addr").value.trim() || `ws://${location.host}`).replace(/\/$/,"");
 const cfg = () => ({ type:"config", role:roleString(), seed:42,
   prompt:[$("prompt").value.trim()||"warm pads"],
@@ -337,7 +341,8 @@ function connect(){
       const m=JSON.parse(ev.data);
       if (m.type==="ready"){ S.ready=true; $("net").textContent=t("net.ready");
         $("net").style.color="#3ddc84"; $("btnRun").disabled=false;
-        $("stModel").textContent=m.model||"music-m"; }
+        $("stModel").textContent=m.model||"music-m";
+        if (S.pendingStart){ S.pendingStart=false; doStart(); } }
       else if (m.type==="stats") stats(m);
       else if (m.type==="error") console.warn(m.message);
       return;
@@ -346,7 +351,7 @@ function connect(){
   };
   ws.onerror = () => {};
   ws.onclose = () => { S.ready = false; if (S.playing) stop();
-    $("btnRun").disabled = true; explainOffline(); };
+    $("btnRun").disabled = false; explainOffline(); };
 }
 
 /* ---------------------------------------------------------------- audio */
@@ -356,7 +361,7 @@ function onAudio(f){
   const lateBy = performance.now() - (S.t0 + S.lead + S.off + 40*i);
   if (lateBy>0){ S.late++; if(lateBy>S.worst) S.worst=lateBy; }
   if (S.recOn) S.rec.push(f);
-  pushHist(S.outHist,f);
+  pushRing("outRing","outPos","outFill",f);
   const c=ctx(), b=c.createBuffer(2,N,SR);
   const L=b.getChannelData(0), R=b.getChannelData(1), g=+$("vol").value/100;
   const mix = $("chkMix").checked && S.lastIn;
@@ -367,9 +372,15 @@ function onAudio(f){
   const src=c.createBufferSource(); src.buffer=b; src.connect(c.destination);
   src.start(Math.max(c.currentTime, S.t0/1000 + (S.lead+S.off)/1000 + 0.04*i));
 }
-function pushHist(hist,f){
-  for (let k=0;k<N;k++){ hist.push(f[2*k]); hist.push(f[2*k+1]); }
-  const cap=LANE*2; if (hist.length>cap) hist.splice(0, hist.length-cap);
+function pushRing(ringKey, posKey, fillKey, f){
+  const ring=S[ringKey]; let pos=S[posKey];
+  const cap=ring.length, add=N*2;
+  for (let k=0;k<N;k++){
+    ring[pos]=f[2*k]; pos=(pos+1)%cap;
+    ring[pos]=f[2*k+1]; pos=(pos+1)%cap;
+  }
+  S[posKey]=pos;
+  S[fillKey]=Math.min(cap, S[fillKey]+add);
 }
 
 /* ---------------------------------------------------------------- input */
@@ -406,12 +417,21 @@ async function useMic(){
 }
 
 /* ---------------------------------------------------------------- transport */
+// 点开始时才占用模型：连不上就先连，连上后自动继续。
+// 这样空闲的页面不会攥着那个唯一的会话不放。
 function start(){
-  if (!S.ready) return;
-  if (S.source==="file" ? !S.buf : !S.mic) return;
+  if (!S.ready) {
+    S.pendingStart = true;
+    $("net").textContent = t("net.wait"); $("net").style.color = "#e8b44a";
+    connect(); return;
+  }
+  doStart();
+}
+function doStart(){
+  if (S.source==="file" ? !S.buf : !S.mic) { S.pendingStart = false; return; }
   ctx().resume();
   S.rec=[]; S.frames=0; S.late=0; S.worst=0; S.sent=0;
-  S.inHist.length=0; S.outHist.length=0;
+  S.inFill=0; S.inPos=0; S.outFill=0; S.outPos=0;
   S.recOn=true; S.playing=true;
   S.lead=+$("buf").value; S.off=+$("off").value;
   S.t0=performance.now(); S.t0wall=Date.now();
@@ -426,7 +446,11 @@ function stop(){
   if (S.ws && S.ws.readyState===1) S.ws.send(JSON.stringify({type:"stop"}));
   $("btnRun").className="pillbtn"; $("runText").textContent="START"; $("runIcon").textContent="●";
   $("btnSave").disabled = S.rec.length===0;
+  // 松开模型，别的窗口就能用；下次点开始会重新连。
+  setTimeout(() => { try { S.ws && S.ws.close(); } catch {} S.ready = false;
+    $("btnRun").disabled = false; }, 80);
 }
+addEventListener("pagehide", () => { try { S.ws && S.ws.close(); } catch {} });
 function streamFile(){
   const L=S.buf.getChannelData(0);
   const R=S.buf.numberOfChannels>1?S.buf.getChannelData(1):L;
@@ -438,7 +462,7 @@ function streamFile(){
       const o=(S.sent % total)*N;
       const f=new Float32Array(N*2);
       for(let k=0;k<N;k++){ f[2*k]=L[o+k]; f[2*k+1]=R[o+k]; }
-      S.ws.send(f.buffer); pushHist(S.inHist,f); S.lastIn=f; S.sent++;
+      S.ws.send(f.buffer); pushRing("inRing","inPos","inFill",f); S.lastIn=f; S.sent++;
     }
   },10);
 }
@@ -451,10 +475,14 @@ function streamMic(){
     for(let i=0;i<l.length;i++) acc.push(l[i],r[i]);
     while(acc.length>=N*2){
       const f=new Float32Array(acc.slice(0,N*2)); acc=acc.slice(N*2);
-      S.ws.send(f.buffer); pushHist(S.inHist,f); S.lastIn=f;
+      S.ws.send(f.buffer); pushRing("inRing","inPos","inFill",f); S.lastIn=f;
     }
   };
-  src.connect(proc); proc.connect(c.destination); S.node={src,proc};
+  // 麦克风只取样，不能接到 destination：那是一条从喇叭到话筒的回路，
+  // 会啸叫，还白烧一半 CPU。用零增益节点把它留在图中即可。
+  const mute=c.createGain(); mute.gain.value=0;
+  src.connect(proc); proc.connect(mute); mute.connect(c.destination);
+  S.node={src,proc,mute};
 }
 function stats(m){
   const ms=m.ms_per_frame||0, rtf=ms/40;
@@ -488,33 +516,45 @@ function drawGrid(){
     c.fillText("0:"+String((i*2)%60).padStart(2,"0"), x, 12*d);
   }
 }
-function drawLane(cv, hist, colour, filled){
+const COLS=260, PROBE=40;   // 每列最多看 40 个采样，够画包络了
+function drawLane(cv, ringKey, posKey, fillKey, colour, filled){
   fit(cv);
   const c=cv.getContext("2d"), w=cv.width, h=cv.height;
   c.clearRect(0,0,w,h);
-  if (!hist.length) return;
-  const cols=Math.min(w, 800);
+  const ring=S[ringKey], fill=S[fillKey], cap=ring.length;
+  if (!fill) return;
+  const cols=Math.min(w, COLS);
+  const startPos=(S[posKey]-fill+cap)%cap;
+  const perCol=fill/cols;
+  const stride=Math.max(2, Math.floor(perCol/PROBE)*2);
   c.fillStyle=colour; c.globalAlpha=filled?1:.5;
-  const n=hist.length;
   for(let x=0;x<cols;x++){
-    const a=Math.floor(n*(x/cols)), b=Math.floor(n*((x+1)/cols));
+    const a=Math.floor(x*perCol), len=Math.max(2,Math.floor(perCol));
     let peak=0;
-    for(let i=a;i<Math.max(b,a+2)&&i<n;i+=2) peak=Math.max(peak,Math.abs(hist[i]));
+    for(let i=a;i<a+len;i+=stride){
+      let v=ring[(startPos+i)%cap];
+      if(v<0) v=-v;
+      if(v>peak) peak=v;
+    }
     const bh=Math.max(1, Math.min(1,peak)*h*0.92);
     c.fillRect(x*(w/cols), (h-bh)/2, Math.max(1,w/cols-0.5), bh);
   }
   c.globalAlpha=1;
   c.fillStyle="rgba(255,255,255,.22)"; c.fillRect(w-1,0,1,h);
 }
-function frame(){
+let lastDraw=0;
+function frame(now){
+  requestAnimationFrame(frame);
+  // 20fps 足够看包络；60fps 重绘会和音频抢主线程。
+  if (now-lastDraw < 50) return;
+  lastDraw=now;
   drawGrid();
-  drawLane($("cvIn"), S.inHist, "#a371f7", false);
-  drawLane($("cvOut"), S.outHist, "#3ddc84", true);
+  drawLane($("cvIn"), "inRing","inPos","inFill", "#a371f7", false);
+  drawLane($("cvOut"),"outRing","outPos","outFill","#3ddc84", true);
   if (S.playing){
     const s=Math.floor((Date.now()-S.t0wall)/1000);
     $("clock").textContent=Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
   }
-  requestAnimationFrame(frame);
 }
 
 /* ---------------------------------------------------------------- wav */
@@ -623,7 +663,7 @@ document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   $("langPick").classList.add("hide"); applyLang();
   if (!S.ws) connect();
 });
-const BUILD = "2026-12-12·9";
+const BUILD = "2026-12-12·12";
 $("build").textContent = BUILD;
 renderPresets(); renderRoles();
 if (lang) { applyLang(); connect(); }

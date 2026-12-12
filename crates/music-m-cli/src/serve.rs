@@ -29,7 +29,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::Message;
 
-const LEAD: usize = 3;
+/// 模型领先输入多少帧（每帧 40 ms）。越小延迟越低，但留给抖动的余量也越少。
+/// `MUSIC_M_LEAD` 可覆盖，默认 3 帧 = 120 ms。
+fn lead() -> usize {
+    std::env::var("MUSIC_M_LEAD")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n: &usize| (1..=8).contains(n))
+        .unwrap_or(3)
+}
 
 /// 是否已有会话占着模型。页面用它解释「为什么连不上」，
 /// 而不是只显示一个离线状态。
@@ -445,7 +453,8 @@ fn live(
             latest_input = Some(c);
         }
         // 3. Make the next frame when the clock allows.
-        let due = (start.elapsed().as_secs_f64() / 0.04) as usize + LEAD;
+        let lead = lead();
+        let due = (start.elapsed().as_secs_f64() / 0.04) as usize + lead;
         if playing && made < due {
             let t = Instant::now();
             let input = latest_input.as_ref().map(|c| &c[..IN_RVQ]);
@@ -468,7 +477,7 @@ fn live(
             if sent.is_multiple_of(25) {
                 send_json(
                     ws,
-                    json!({"type":"stats","frame":sent,"ms_per_frame":gpu_ms / made.max(1) as f64,"behind":made < due.saturating_sub(LEAD)}),
+                    json!({"type":"stats","frame":sent,"ms_per_frame":gpu_ms / made.max(1) as f64,"behind":made < due.saturating_sub(lead)}),
                 )?;
             }
         }
