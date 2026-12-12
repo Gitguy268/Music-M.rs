@@ -198,19 +198,12 @@
     <input type="range" id="cfgRole" min="-1" max="4" step="0.2" value="3.6"></label>
   <label data-i18n="g.levels"> <span class="val" id="vLev">12</span>
     <input type="range" id="cfgLev" min="0" max="12" step="1" value="12"></label>
-  <label data-i18n="g.buf"> <span class="val" id="vBuf">180</span>
-    <input type="range" id="buf" min="80" max="600" step="20" value="320" disabled></label>
-  <label style="display:flex;gap:7px;align-items:center;color:var(--ink);margin-top:-6px">
-    <input type="checkbox" id="chkAutoBuf">
-    <span data-i18n="g.bufAuto">自动（按掉帧情况自己调，记住结果）</span></label>
   <label data-i18n="g.off"> <span class="val" id="vOff">0</span>
     <input type="range" id="off" min="-400" max="400" step="10" value="0"></label>
   <label data-i18n="g.lang">
     <select id="lang"><option value="zh">中文</option><option value="en">English</option></select></label>
   <label data-i18n="g.addr">
     <input type="text" id="addr" spellcheck="false"></label>
-  <label style="display:flex;gap:7px;align-items:center;color:var(--ink)">
-    <input type="checkbox" id="chkMix"> <span data-i18n="g.mix">混入原声</span></label>
 </div>
 
 <div id="embedNote">
@@ -233,10 +226,10 @@ const I18N = {
     "drop.title":"拖入音频，或点击选择","drop.sub":"干声 / 单件乐器 / 短循环 · 也可以用麦克风",
     "p.current":"CURRENT PROMPT · PRESET","p.roles":"ACTIVE ROLES",
     "role.auto":"AUTO","role.drums":"鼓","role.bass":"贝斯","role.other":"其他",
-    "st.depth":"缓冲","st.frame":"每帧","st.rtf":"实时比","st.late":"迟到",
+    "st.depth":"缓冲","st.saved":"已保存到","st.frame":"每帧","st.rtf":"实时比","st.late":"迟到",
     "g.styleg":"风格强度","g.audiog":"跟随输入","g.roleg":"声部强度","g.levels":"风格层数",
-    "g.vol":"输出音量","g.buf":"播放缓冲","g.bufAuto":"自动（按掉帧情况自己调，记住结果）","g.off":"对齐补偿 (ms)","g.offHint":"模型天生前瞻 320ms，这里补的是你声卡的往返。听着慢半拍就往负方向拖。","g.lang":"语言",
-    "g.addr":"服务地址","g.mix":"混入原声（会延迟，正常演奏请关掉）",
+    "g.vol":"输出音量","g.off":"对齐补偿 (ms)","g.offHint":"模型天生前瞻 320ms，这里补的是你声卡的往返。听着慢半拍就往负方向拖。","g.lang":"语言",
+    "g.addr":"服务地址",
     "net.offline":"offline","net.idle":"空闲（点开始会自动连接）","net.ready":"ready","net.err":"失败",
     "embed.note":"麦克风在预览窗里会被浏览器拒绝（iframe 没有权限）。点右边按钮在新标签页打开，就能正常授权。",
     "net.busy":"模型被占用","net.wait":"等待连接",
@@ -248,10 +241,10 @@ const I18N = {
     "drop.title":"Drop audio here, or click to choose","drop.sub":"a dry stem, one instrument, or a short loop — a microphone works too",
     "p.current":"CURRENT PROMPT · PRESET","p.roles":"ACTIVE ROLES",
     "role.auto":"AUTO","role.drums":"DRUMS","role.bass":"BASS","role.other":"OTHER",
-    "st.depth":"buffer","st.frame":"per frame","st.rtf":"RTF","st.late":"late",
+    "st.depth":"buffer","st.saved":"saved to","st.frame":"per frame","st.rtf":"RTF","st.late":"late",
     "g.styleg":"Style guidance","g.audiog":"Follow input","g.roleg":"Part guidance","g.levels":"Style levels",
-    "g.vol":"Volume","g.buf":"Playback buffer","g.bufAuto":"Auto (adapts to dropouts, remembers)","g.off":"Alignment (ms)","g.offHint":"The model looks 320 ms ahead by design; this trims your own round trip.","g.lang":"Language",
-    "g.addr":"Server address","g.mix":"Mix input (delayed — leave off when playing)",
+    "g.vol":"Volume","g.off":"Alignment (ms)","g.offHint":"The model looks 320 ms ahead by design; this trims your own round trip.","g.lang":"Language",
+    "g.addr":"Server address",
     "net.offline":"offline","net.idle":"idle (Start connects)","net.ready":"ready","net.err":"failed",
     "embed.note":"The preview pane runs this page in an iframe without microphone permission, so the browser refuses. Open it in its own tab and the prompt appears.",
     "net.busy":"model busy","net.wait":"waiting",
@@ -319,8 +312,8 @@ for (const k of ["auto","drums","bass","other"]) {
 const LOOKAHEAD=320;   // 模型 8 帧因果偏移
 const SR=48000, N=1920, LANE_SEC=12, LANE=Math.round(LANE_SEC*SR);
 const S = { ws:null, ready:false, playing:false, buf:null, timer:null, sent:0, total:1,
-  ctx:null, t0:0, lead:320, leadShift:0, acT0:0, t0ac:0, underruns:0, autoBuf:false, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
-  mic:null, node:null, master:null, source:"file", lastIn:null, t0wall:0, pendingStart:false,
+  ctx:null, t0:0, acT0:0, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
+  mic:null, node:null, master:null, source:"file", t0wall:0, pendingStart:false,
   // 波形用固定长度环形缓冲：splice 每帧要搬上百万个元素，会把主线程塞满，
   // 音频调度跟着断掉——这就是断续的来源之一。
   inRing:new Float32Array(LANE*2), inPos:0, inFill:0,
@@ -385,31 +378,19 @@ function master(ac){
   }
   return S.master;
 }
+const BUFFER_MS = 200;   // 照抄 tools/live_client.mjs 的 BUFFER_MS
 function onAudio(f){
-  const i=S.frames++;
+  const i = S.frames++;
   const ac = ctx();
-  const dur = N / SR;                    // 0.04 s，正好一帧
-  // 标准流式播放做法（见 rustboyadvance-ng #201、WebAudio 规范作者的答复）：
-  // 维护一个"播放头"，每块紧接上一块的结尾，绝不排到过去。
-  // 按帧号硬算时间会在某帧迟到后全线塌掉；不带时间参数则每块都排在
-  // "现在"，相邻块要么重叠要么留空——两种听起来都是卡顿。
-  //
-  // 起始偏移 320ms 是模型 8 帧因果偏移：它生成的是 320ms 之后的音乐，
-  // 所以要在那一刻播，早播是抢拍。
-  if (!S.nextAt) S.nextAt = ac.currentTime + (LOOKAHEAD + S.off) / 1000;
-  let at = S.nextAt;
+  // 第 i 帧在 t0 + BUFFER_MS + 40·i 那一刻响（官方客户端就是这么算的）。
+  // acT0 是 t0 在 AudioContext 时钟上的对应值，两者在同一行代码里取的。
+  const at = S.acT0 + (BUFFER_MS + 40*i + S.off) / 1000;
   const lateBy = (ac.currentTime - at) * 1000;
-  if (lateBy > 0){
+  if (lateBy > 0) {
     S.late++;
     if (lateBy > S.worst) S.worst = lateBy;
-    // 欠载：就地重新对齐。加 3ms 是因为调用 start 时 currentTime 可能已经前进。
-    at = ac.currentTime + 0.003;
   }
-  S.nextAt = at + dur;
   S.depthMs = (at - ac.currentTime) * 1000;
-  // 兜底：如果排期已经超前太多（音频设备时钟异常、或者生产真的快于实时），
-  // 就地重新对齐一次。宁可断一下，也不要让延迟一直涨下去。
-  if (S.depthMs > 1200) { S.nextAt = ac.currentTime + (LOOKAHEAD + S.off) / 1000; }
   if (S.recOn) S.rec.push(f);
   const nowMs = performance.now();
   if (!S.lastDom || nowMs - S.lastDom > 100) {
@@ -418,17 +399,13 @@ function onAudio(f){
     $("stDepth").style.color = S.depthMs < 20 ? "#ef5f21" : (S.depthMs < 80 ? "#e8b44a" : "#3ddc84");
   }
   pushRing("outRing","outPos","outFill",f);
-  const b=ac.createBuffer(2,N,SR);
-  const L=b.getChannelData(0), R=b.getChannelData(1);
-  // 只在显式打开时才混原声，并且压到 -6dB：它必然是延迟过的，
-  // 全音量叠回去就是回声。
-  const mix = $("chkMix").checked && S.lastIn;
-  for (let k=0;k<N;k++){
-    L[k]=f[2*k] + (mix?S.lastIn[2*k]*0.5:0);
-    R[k]=f[2*k+1] + (mix?S.lastIn[2*k+1]*0.5:0);
-  }
-  const src=ac.createBufferSource(); src.buffer=b; src.connect(master(ac));
-  src.start(at);
+  // 输出只放模型生成的伴奏，绝不混入任何输入。
+  // 输入混进输出必然是延迟过的，叠在一起就是回声，现场演奏会直接乱掉。
+  const buf = ac.createBuffer(2, N, SR);
+  const L = buf.getChannelData(0), R = buf.getChannelData(1);
+  for (let k=0;k<N;k++){ L[k]=f[2*k]; R[k]=f[2*k+1]; }
+  const src = ac.createBufferSource(); src.buffer = buf; src.connect(master(ac));
+  src.start(Math.max(at, ac.currentTime));
 }
 function pushRing(ringKey, posKey, fillKey, f){
   const ring=S[ringKey]; let pos=S[posKey];
@@ -491,18 +468,15 @@ function doStart(){
   S.rec=[]; S.frames=0; S.late=0; S.worst=0; S.sent=0;
   S.inFill=0; S.inPos=0; S.outFill=0; S.outPos=0;
   S.recOn=true; S.playing=true;
-  S.autoBuf = $("chkAutoBuf").checked;
-  S.lead = S.autoBuf ? S.lead : +$("buf").value;
-  S.leadShift = 0; S.underruns = 0;
   S.off = +$("off").value;
-  $("vBuf").textContent = S.lead;
   // 关键：播放时间必须用 AudioContext 的时钟（从 0 起算的秒），
   // 不能用 performance.now()（页面运行毫秒）。两者基准不同，混用会
   // 把每帧排到几十秒之后，然后一次性全部触发——就是那个吓人的卡顿。
+  // 官方：t0 = performance.now()。acT0 是同一瞬间的 AudioContext 时间，
+  // 用它把「t0 + BUFFER_MS + 40i」换算成能交给 src.start() 的时刻。
   const ac = ctx();
-  S.t0 = performance.now();     // 仅用于冷启动判定
-  S.acT0 = ac.currentTime;      // 输入节拍基准：和输出排期同一个时钟
-  S.nextAt = 0;                 // 播放头由第一帧建立
+  S.t0 = performance.now();
+  S.acT0 = ac.currentTime;
   S.t0wall=Date.now();
   $("btnRun").className="pillbtn stop"; $("runText").textContent="STOP"; $("runIcon").textContent="■";
   $("btnSave").disabled=true;
@@ -515,13 +489,6 @@ function stop(){
   if (S.ws && S.ws.readyState===1) S.ws.send(JSON.stringify({type:"stop"}));
   $("btnRun").className="pillbtn"; $("runText").textContent="START"; $("runIcon").textContent="●";
   $("btnSave").disabled = S.rec.length===0;
-  // 自动模式：这一轮没掉帧就把记住的值降一档，下次更跟手。
-  if (S.autoBuf) {
-    if (S.underruns === 0 && S.frames > 600) S.lead = Math.max(200, S.lead - 20);
-    else if (S.underruns > 0) S.lead = Math.min(400, S.lead + S.leadShift);
-    localStorage.setItem("mrt3.buf", S.lead);
-    $("vBuf").textContent = S.lead;
-  }
   // 松开模型，别的窗口就能用；下次点开始会重新连。
   setTimeout(() => { try { S.ws && S.ws.close(); } catch {} S.ready = false;
     $("btnRun").disabled = false;
@@ -534,14 +501,14 @@ function streamFile(){
   const total=S.total;
   S.timer=setInterval(()=>{
     if(!S.playing) return;
-    // 用音频时钟算应发帧数：输出排期用的也是它，同源才不会慢慢漂开。
-    const due=Math.floor((ctx().currentTime - S.acT0)/0.04)+1;
-    if (due - S.sent > 2) { S.acT0 += (due - S.sent - 1) * 0.04; S.sent = due - 1; }
+    // 照抄官方：按 t0 算应发帧数，把欠的全部补上。不跳帧——丢掉输入
+    // 等于给模型一段残缺的演奏，输出必然散掉。
+    const due=Math.floor((performance.now()-S.t0)/40)+1;
     while(S.sent<due){
       const o=(S.sent % total)*N;
       const f=new Float32Array(N*2);
       for(let k=0;k<N;k++){ f[2*k]=L[o+k]; f[2*k+1]=R[o+k]; }
-      S.ws.send(f.buffer); pushRing("inRing","inPos","inFill",f); S.lastIn=f; S.sent++;
+      S.ws.send(f.buffer); pushRing("inRing","inPos","inFill",f); S.sent++;
     }
   },10);
 }
@@ -554,7 +521,7 @@ function streamMic(){
     for(let i=0;i<l.length;i++) acc.push(l[i],r[i]);
     while(acc.length>=N*2){
       const f=new Float32Array(acc.slice(0,N*2)); acc=acc.slice(N*2);
-      S.ws.send(f.buffer); pushRing("inRing","inPos","inFill",f); S.lastIn=f;
+      S.ws.send(f.buffer); pushRing("inRing","inPos","inFill",f);
     }
   };
   // 麦克风只取样，不能接到 destination：那是一条从喇叭到话筒的回路，
@@ -573,7 +540,8 @@ function stats(m){
 }
 
 /* ---------------------------------------------------------------- draw */
-const dpr = () => Math.min(2, window.devicePixelRatio||1);
+// 画布和模型抢同一块显卡，DPR 封到 1、重绘 8fps 就够看包络了。
+const dpr = () => 1;
 // getBoundingClientRect 会强制同步布局；尺寸只在窗口变化时变，缓存起来。
 let layoutEpoch=0, fitEpoch=-1;
 addEventListener("resize", ()=>{ layoutEpoch++; gridKey=""; });
@@ -635,7 +603,7 @@ let lastDraw=0;
 function frame(now){
   requestAnimationFrame(frame);
   // 20fps 足够看包络；60fps 重绘会和音频抢主线程。
-  if (now-lastDraw < 50) return;
+  if (now-lastDraw < 125) return;
   lastDraw=now;
   drawGrid(false);
   drawLane($("cvIn"), "inRing","inPos","inFill", "#a371f7", false);
@@ -664,10 +632,20 @@ function wavBlob(chunks){
 
 /* ---------------------------------------------------------------- wiring */
 $("btnRun").onclick = () => S.playing ? stop() : start();
-$("btnSave").onclick = () => { if(!S.rec.length) return;
-  const a=document.createElement("a"); a.href=URL.createObjectURL(wavBlob(S.rec));
+$("btnSave").onclick = async () => {
+  if (!S.rec.length) return;
+  const blob = wavBlob(S.rec);
+  // 先交给服务端落盘（iframe 里下载会被拦，这条路一定通），
+  // 服务端没起或失败再退回浏览器下载。
+  try {
+    const r = await fetch("/v1/record", { method: "POST", body: blob });
+    const j = await r.json();
+    if (j.path) { $("status").textContent = t("st.saved") + " " + j.path; return; }
+  } catch {}
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
   a.download=`music-m-${new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")}.wav`;
-  a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000); };
+  a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+};
 $("btnRec").onclick = () => { S.recOn=!S.recOn; $("btnRec").style.color=S.recOn?"#ef5f21":"#8b8a86"; };
 $("btnGear").onclick = e => { e.stopPropagation(); $("gear").classList.toggle("on"); };
 $("gearClose").onclick = () => $("gear").classList.remove("on");
@@ -689,23 +667,11 @@ $("pEdit").onclick = () => $("prompt").focus();
 $("pClear").onclick = () => { $("prompt").value=""; send(); };
 $("prompt").onchange = send;
 for (const [id,out] of [["cfgStyle","vStyle"],["cfgAudio","vAudio"],["cfgRole","vRole"],
-                        ["cfgLev","vLev"],["buf","vBuf"],["off","vOff"]]) {
+                        ["cfgLev","vLev"],["off","vOff"]]) {
   $(id).oninput = e => { $(out).textContent = e.target.value; };
   $(id).onchange = () => { $(out).textContent = $(id).value; send(); };
 }
 $("lang").onchange = e => { lang=e.target.value; localStorage.setItem("mrt3.lang",lang); applyLang(); };
-{
-  const saved = Math.max(80, +(localStorage.getItem("mrt3.buf") || 320));
-  S.lead = saved; $("vBuf").textContent = saved; $("buf").value = saved;
-  const auto = localStorage.getItem("mrt3.autoBuf") === "1";
-  $("chkAutoBuf").checked = auto; $("buf").disabled = auto; S.autoBuf = auto;
-}
-$("chkAutoBuf").onchange = e => {
-  S.autoBuf = e.target.checked;
-  $("buf").disabled = S.autoBuf;
-  localStorage.setItem("mrt3.autoBuf", S.autoBuf ? "1" : "0");
-  if (!S.autoBuf) S.lead = +$("buf").value;
-};
 {
   const v = +(localStorage.getItem("mrt3.vol") || 100);
   $("vol").value = v; $("vVol").textContent = v + "%";
@@ -774,7 +740,7 @@ document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   lang=b.dataset.pick; localStorage.setItem("mrt3.lang",lang);
   $("langPick").classList.add("hide"); applyLang();
 });
-const BUILD = "2026-12-12·35";
+const BUILD = "2026-12-12·38";
 $("build").textContent = BUILD;
 renderPresets(); renderRoles();
 if (lang) { applyLang(); }
