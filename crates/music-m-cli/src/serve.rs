@@ -62,6 +62,16 @@ pub fn run(model: PathBuf, quant: String, host: String, port: u16) -> Result<()>
         "serve listens on this computer only (127.0.0.1)"
     );
     let mut eng = pollster::block_on(Engine::open(&model.join(&quant), 42))?;
+    // 先跑几步把管线热起来。第一步要编译着色器，实测要 2.5 秒；如果等到
+    // 会话开始才做，那 2.5 秒的输入会被白白吃掉，之后的排期全部错位。
+    {
+        let t = std::time::Instant::now();
+        for _ in 0..4 {
+            pollster::block_on(eng.step(None))?;
+        }
+        eng.reset(42);
+        println!("warmed up in {:.1} s", t.elapsed().as_secs_f64());
+    }
     let id = format!("music-m-{quant}");
     let listener =
         TcpListener::bind((host.as_str(), port)).with_context(|| format!("bind {host}:{port}"))?;

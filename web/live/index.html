@@ -191,9 +191,9 @@
   <label data-i18n="g.vol"> <span class="val" id="vVol">50</span>
     <input type="range" id="vol" min="0" max="100" value="50"></label>
   <label data-i18n="g.buf"> <span class="val" id="vBuf">180</span>
-    <input type="range" id="buf" min="80" max="400" step="20" value="120" disabled></label>
+    <input type="range" id="buf" min="80" max="600" step="20" value="320" disabled></label>
   <label style="display:flex;gap:7px;align-items:center;color:var(--ink);margin-top:-6px">
-    <input type="checkbox" id="chkAutoBuf" checked>
+    <input type="checkbox" id="chkAutoBuf">
     <span data-i18n="g.bufAuto">自动（按掉帧情况自己调，记住结果）</span></label>
   <label data-i18n="g.off"> <span class="val" id="vOff">0</span>
     <input type="range" id="off" min="-400" max="400" step="10" value="0"></label>
@@ -308,9 +308,10 @@ for (const k of ["auto","drums","bass","other"]) {
 }
 
 /* ---------------------------------------------------------------- state */
+const LOOKAHEAD=320;   // 模型 8 帧因果偏移
 const SR=48000, N=1920, LANE_SEC=12, LANE=Math.round(LANE_SEC*SR);
 const S = { ws:null, ready:false, playing:false, buf:null, timer:null, sent:0, total:1,
-  ctx:null, t0:0, lead:120, leadShift:0, calm:0, acT0:0, underruns:0, autoBuf:true, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
+  ctx:null, t0:0, lead:320, leadShift:0, acT0:0, t0ac:0, underruns:0, autoBuf:false, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
   mic:null, node:null, source:"file", lastIn:null, t0wall:0, pendingStart:false,
   // 波形用固定长度环形缓冲：splice 每帧要搬上百万个元素，会把主线程塞满，
   // 音频调度跟着断掉——这就是断续的来源之一。
@@ -370,56 +371,44 @@ const ctx = () => (S.ctx ||= new (window.AudioContext||window.webkitAudioContext
 function onAudio(f){
   const i=S.frames++;
   const ac = ctx();
-  // 抖动缓冲：队列见底就重建一整份余量，余量过多就拉回来。
-  // 之前只在「落后 300ms 以上」才重建，结果是塌到零之后一直卡在零，
-  // 之后每一帧都没有任何余量，来一点抖动就断——这才是断续的来源。
-  const lead = (S.lead + S.off + S.leadShift) / 1000;
-  let starved = false;
-  if (!S.nextAt) {
-    S.nextAt = ac.currentTime + lead;
-  } else if (S.nextAt <= ac.currentTime) {
-    starved = true;                          // 队列真的空了，算一次欠载
-    S.nextAt = ac.currentTime + lead;        // 重建余量
-  } else if (S.nextAt > ac.currentTime + lead + 0.06) {
-    S.nextAt = ac.currentTime + lead;        // 积压太多，拉回来，别让延迟越滚越大
+  const dur = N / SR;                    // 0.04 s，正好一帧
+  // 标准流式播放做法（见 rustboyadvance-ng #201、WebAudio 规范作者的答复）：
+  // 维护一个"播放头"，每块紧接上一块的结尾，绝不排到过去。
+  // 按帧号硬算时间会在某帧迟到后全线塌掉；不带时间参数则每块都排在
+  // "现在"，相邻块要么重叠要么留空——两种听起来都是卡顿。
+  //
+  // 起始偏移 320ms 是模型 8 帧因果偏移：它生成的是 320ms 之后的音乐，
+  // 所以要在那一刻播，早播是抢拍。
+  if (!S.nextAt) S.nextAt = ac.currentTime + (LOOKAHEAD + S.off) / 1000;
+  let at = S.nextAt;
+  const lateBy = (ac.currentTime - at) * 1000;
+  if (lateBy > 0){
+    S.late++;
+    if (lateBy > S.worst) S.worst = lateBy;
+    // 欠载：就地重新对齐。加 3ms 是因为调用 start 时 currentTime 可能已经前进。
+    at = ac.currentTime + 0.003;
   }
-  const at = S.nextAt;
-  S.nextAt = at + 0.04;
-  const slack = (at - ac.currentTime) * 1000;
-  // 一段时间没再欠载，就把临时抬高的余量收回去，避免一次偶发把延迟永久顶高。
-  if (++S.calm > 300 && S.leadShift > 0) {
-    S.calm = 0; S.leadShift = Math.max(0, S.leadShift - 20);
-  }
-  if (starved) S.calm = 0;
-  S.depthMs = slack;
-  const lateBy = starved ? 1 : -slack;
-  if (lateBy>0){
-    S.late++; if(lateBy>S.worst) S.worst=lateBy;
-    // 冷启动（着色器编译、首帧）的欠载不参与自适应，否则一开就把缓冲顶高。
-    if (performance.now() - S.t0 > 2000) S.underruns++;
-    // 自动模式：真的迟到了就把余量抬一档，抬完立刻对后续帧生效。
-    if (S.autoBuf && S.lead + S.leadShift < 400) {
-      S.leadShift += 40;
-      $("vBuf").textContent = S.lead + S.leadShift;
-    }
-  }
+  S.nextAt = at + dur;
+  S.depthMs = (at - ac.currentTime) * 1000;
+  // 兜底：如果排期已经超前太多（音频设备时钟异常、或者生产真的快于实时），
+  // 就地重新对齐一次。宁可断一下，也不要让延迟一直涨下去。
+  if (S.depthMs > 1200) { S.nextAt = ac.currentTime + (LOOKAHEAD + S.off) / 1000; }
   if (S.recOn) S.rec.push(f);
-  // 每帧写六处 DOM 会触发样式重算；10Hz 更新人眼看不出差别。
   const nowMs = performance.now();
   if (!S.lastDom || nowMs - S.lastDom > 100) {
     S.lastDom = nowMs;
-    $("stDepth").textContent = Math.round(slack) + " ms";
-    $("stDepth").style.color = slack < 40 ? "#ef5f21" : (slack < 100 ? "#e8b44a" : "#3ddc84");
+    $("stDepth").textContent = Math.round(S.depthMs) + " ms";
+    $("stDepth").style.color = S.depthMs < 20 ? "#ef5f21" : (S.depthMs < 80 ? "#e8b44a" : "#3ddc84");
   }
   pushRing("outRing","outPos","outFill",f);
-  const c=ctx(), b=c.createBuffer(2,N,SR);
+  const b=ac.createBuffer(2,N,SR);
   const L=b.getChannelData(0), R=b.getChannelData(1), g=+$("vol").value/100;
   const mix = $("chkMix").checked && S.lastIn;
   for (let k=0;k<N;k++){
     L[k]=f[2*k]*g + (mix?S.lastIn[2*k]:0);
     R[k]=f[2*k+1]*g + (mix?S.lastIn[2*k+1]:0);
   }
-  const src=c.createBufferSource(); src.buffer=b; src.connect(c.destination);
+  const src=ac.createBufferSource(); src.buffer=b; src.connect(ac.destination);
   src.start(at);
 }
 function pushRing(ringKey, posKey, fillKey, f){
@@ -492,9 +481,9 @@ function doStart(){
   // 不能用 performance.now()（页面运行毫秒）。两者基准不同，混用会
   // 把每帧排到几十秒之后，然后一次性全部触发——就是那个吓人的卡顿。
   const ac = ctx();
-  S.nextAt = ac.currentTime + (S.lead + S.off) / 1000;
   S.t0 = performance.now();     // 仅用于冷启动判定
   S.acT0 = ac.currentTime;      // 输入节拍基准：和输出排期同一个时钟
+  S.nextAt = 0;                 // 播放头由第一帧建立
   S.t0wall=Date.now();
   $("btnRun").className="pillbtn stop"; $("runText").textContent="STOP"; $("runIcon").textContent="■";
   $("btnSave").disabled=true;
@@ -509,7 +498,7 @@ function stop(){
   $("btnSave").disabled = S.rec.length===0;
   // 自动模式：这一轮没掉帧就把记住的值降一档，下次更跟手。
   if (S.autoBuf) {
-    if (S.underruns === 0 && S.frames > 600) S.lead = Math.max(80, S.lead - 20);
+    if (S.underruns === 0 && S.frames > 600) S.lead = Math.max(200, S.lead - 20);
     else if (S.underruns > 0) S.lead = Math.min(400, S.lead + S.leadShift);
     localStorage.setItem("mrt3.buf", S.lead);
     $("vBuf").textContent = S.lead;
@@ -687,9 +676,9 @@ for (const [id,out] of [["cfgStyle","vStyle"],["cfgAudio","vAudio"],["cfgRole","
 }
 $("lang").onchange = e => { lang=e.target.value; localStorage.setItem("mrt3.lang",lang); applyLang(); };
 {
-  const saved = Math.max(80, +(localStorage.getItem("mrt3.buf") || 120));
+  const saved = Math.max(80, +(localStorage.getItem("mrt3.buf") || 320));
   S.lead = saved; $("vBuf").textContent = saved; $("buf").value = saved;
-  const auto = localStorage.getItem("mrt3.autoBuf") !== "0";
+  const auto = localStorage.getItem("mrt3.autoBuf") === "1";
   $("chkAutoBuf").checked = auto; $("buf").disabled = auto; S.autoBuf = auto;
 }
 $("chkAutoBuf").onchange = e => {
@@ -755,7 +744,7 @@ document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   lang=b.dataset.pick; localStorage.setItem("mrt3.lang",lang);
   $("langPick").classList.add("hide"); applyLang();
 });
-const BUILD = "2026-12-12·27";
+const BUILD = "2026-12-12·33";
 $("build").textContent = BUILD;
 renderPresets(); renderRoles();
 if (lang) { applyLang(); }
