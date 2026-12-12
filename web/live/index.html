@@ -127,6 +127,7 @@
     <div class="grow"></div>
     <button class="iconbtn" id="btnLoop" title="loop input">↻</button>
     <button class="iconbtn" id="btnGear" title="settings">⚙</button>
+    <span id="build" class="mono" style="font-size:10px;color:#4e4d4a"></span>
     <span id="net" class="mono" style="font-size:11px;color:#6f6e6a">offline</span>
   </div>
 
@@ -614,6 +615,8 @@ document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   $("langPick").classList.add("hide"); applyLang();
   if (!S.ws) connect();
 });
+const BUILD = "2026-12-12·8";
+$("build").textContent = BUILD;
 renderPresets(); renderRoles();
 if (lang) { applyLang(); connect(); }
 requestAnimationFrame(frame);
