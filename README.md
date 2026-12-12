@@ -92,6 +92,19 @@ The engine is a wasm-bindgen package; [web/worker.js](web/worker.js) shows how t
 
 ## Results
 
+### Frame-time jitter
+
+`music-m jitter` records every frame instead of dividing a total, because live
+play fails on the worst frame rather than the average one. It reports p50/p95/p99
+and the count of frames over the 40 ms budget, with `--json` for regression
+comparison.
+
+The codec runs on two pools, one per stage, so decoding generated audio and
+encoding the input track do not steal work from each other. Both are sized below
+the core count on purpose: `MUSIC_M_DECODE_THREADS` (default 6) and
+`MUSIC_M_ENCODE_THREADS` (default 2). More is not better — on a 16-core laptop,
+10 threads for either stage is about 50% slower than 6.
+
 I compared every part against Google's own code (MLX, float32) on the same inputs, saved by the scripts in [tools/](tools).
 
 | check | result |
@@ -104,6 +117,8 @@ I compared every part against Google's own code (MLX, float32) on the same input
 | GPU, f16 weights, f16 codec | 960 of 960 tokens the same teacher-forced; 80 free-running frames identical to MLX; codec 69.5 dB |
 | GPU, q8 weights | 96.9% of tokens the same teacher-forced |
 | GPU, q4 weights (`q4,dep=q8,embed=q8`) | 86.8% of tokens the same teacher-forced |
+| codec, `gemm` crate instead of `matrixmultiply` on x86 | 1 LSB of 16-bit output, 96.7 dB SNR; 1.8× faster |
+| whole system, live over a WebSocket, 30 s on an RTX 4070 Laptop 8 GB | 750 frames, 13 late with a 200 ms buffer, worst 81 ms |
 
 Teacher-forced means each format gets the reference tokens as input and I check which token it would pick, so one difference does not carry into the next frames. Free-running output always drifts from the reference once one token differs, so for q8 and q4 I also checked that the music still follows the prompt, with MusicCoCa's similarity between the audio and the prompt (higher is closer):
 

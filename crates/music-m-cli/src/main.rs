@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use generate::GenerateArgs;
 
 mod generate;
+mod jitter;
 mod serve;
 use music_m_core::convert::{self, Recipe, ShardWriter};
 use music_m_core::store::Store;
@@ -67,6 +68,24 @@ enum Cmd {
         #[arg(long, default_value_t = 100)]
         frames: usize,
     },
+    /// Measure the per-frame timing distribution: p99, worst frame, and frames over the 40 ms budget.
+    Jitter {
+        /// Model folder (holds q4/, q8/, f16/, spectrostream/, musiccoca/).
+        #[arg(long, default_value = "model")]
+        model: PathBuf,
+        /// Weights subfolder.
+        #[arg(long, default_value = "q8")]
+        quant: String,
+        /// Frames measured (500 = 20 s of music; more gives a better p99).
+        #[arg(long, default_value_t = 500)]
+        frames: usize,
+        /// Frames discarded before measuring, so the first-run compile and caches do not count.
+        #[arg(long, default_value_t = 30)]
+        warm: usize,
+        /// Write the full distribution to this JSON file.
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
     /// Check a WAV: loudness, clipping and MusicCoCa similarity to text prompts.
     Score {
         #[arg(long, default_value = "model")]
@@ -95,6 +114,19 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // Cap the process-wide Rayon pool. The codec wants most of the machine, but
+    // not all of it: the thread that submits and drains GPU work runs beside it,
+    // and on a laptop the spare cores are also what absorbs thermal throttling.
+    let threads: usize = std::env::var("MUSIC_M_THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6);
+    if threads > 1 {
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("mrt-codec-{i}"))
+            .build_global();
+    }
     match Cli::parse().cmd {
         Cmd::Convert {
             from,
@@ -121,6 +153,13 @@ fn main() -> Result<()> {
             quant,
             frames,
         } => generate::bench(&model, &quant, frames),
+        Cmd::Jitter {
+            model,
+            quant,
+            frames,
+            warm,
+            json,
+        } => jitter::run(&model, &quant, frames, warm, json.as_deref()),
         Cmd::Calibrate {
             from,
             audio,
