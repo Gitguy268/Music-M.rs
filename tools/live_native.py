@@ -52,6 +52,8 @@ ORANGE = "#ef5f21"
 GREEN = "#3ddc84"
 PURPLE = "#a371f7"
 
+REPO_URL = "https://github.com/superalp1985/Music-M.rs"
+
 PRESETS = [
     ("01 慵懒嘻哈", "lo-fi hip hop, dusty boom bap drums, warm rhodes"),
     ("02 新灵魂乐", "neo soul, warm rhodes chords, laid back drums"),
@@ -260,6 +262,16 @@ class Win(QMainWindow):
         l.setObjectName("val")
         return l
 
+    def _repo_link(self):
+        """仓库地址：可点击，点开走系统浏览器。"""
+        l = QLabel(f'<a href="{REPO_URL}" style="color:{ORANGE};text-decoration:none">'
+                   f'{REPO_URL.replace("https://", "")}</a>')
+        l.setObjectName("dim")
+        l.setTextFormat(Qt.RichText)
+        l.setOpenExternalLinks(True)
+        l.setToolTip(REPO_URL)
+        return l
+
     def _build(self):
         root = QWidget()
         self.setCentralWidget(root)
@@ -271,6 +283,8 @@ class Win(QMainWindow):
         t = QLabel("MUSIC-M 实时伴奏")
         t.setObjectName("title")
         top.addWidget(t)
+        top.addSpacing(10)
+        top.addWidget(self._repo_link())
         top.addStretch(1)
         self.lbl_net = self._dim(self.status)
         top.addWidget(self.lbl_net)
@@ -363,7 +377,7 @@ class Win(QMainWindow):
         self.sl_style = self._slider(par, 1, "风格强度", -10, 40, 1, 14, "")
         self.sl_audio = self._slider(par, 2, "原声跟随", 0, 20, 1, 6, "")
         self.sl_role = self._slider(par, 3, "角色强度", -10, 40, 1, 36, "")
-        self.sl_lev = self._slider(par, 4, "风格层数", 0, 12, 1, 12, "")
+        self.sl_lev = self._slider(par, 4, "风格层数", 0, 12, 1, 12, "层")
         left.addLayout(par)
         left.addStretch(1)
 
@@ -388,6 +402,9 @@ class Win(QMainWindow):
                          "· 一次只能跑一个会话；点 START 会直接接管。")
         note.setWordWrap(True)
         pr.addWidget(note)
+        pr.addSpacing(10)
+        pr.addWidget(self._dim("仓库"))
+        pr.addWidget(self._repo_link())
         pr.addStretch(1)
 
         # 状态栏
@@ -511,7 +528,12 @@ class Win(QMainWindow):
     def _reader(self, ws):
         try:
             while True:
-                msg = ws.recv()
+                try:
+                    msg = ws.recv()
+                except websocket.WebSocketTimeoutException:
+                    # 读超时只是「这一小段没有数据」。服务端编码新提示词时会
+                    # 短暂不出帧，5 秒的读超时不该把整个会话掐掉。
+                    continue
                 if isinstance(msg, str):
                     m = json.loads(msg)
                     t = m.get("type")
