@@ -214,8 +214,8 @@ fn handle(stream: TcpStream, eng: &mut Engine, model: &Path, id: &str, _port: u1
 
 /// Background helpers for one connection: the encoder (input track to codes)
 /// and MusicCoCa (prompts to style tokens), so neither stalls the frame loop.
-fn spawn_encoder(codec: PathBuf) -> (mpsc::Sender<Vec<f32>>, mpsc::Receiver<Vec<i32>>) {
-    let (tx, rx) = mpsc::channel::<Vec<f32>>();
+fn spawn_encoder(codec: PathBuf) -> (mpsc::Sender<Option<Vec<f32>>>, mpsc::Receiver<Vec<i32>>) {
+    let (tx, rx) = mpsc::channel::<Option<Vec<f32>>>();
     let (tx_codes, rx_codes) = mpsc::channel();
     std::thread::spawn(move || {
         let mut s = Store::new();
@@ -225,7 +225,18 @@ fn spawn_encoder(codec: PathBuf) -> (mpsc::Sender<Vec<f32>>, mpsc::Receiver<Vec<
         let Ok(mut enc) = Encoder::load(&s, "", IN_RVQ) else {
             return;
         };
-        for pcm in rx {
+        for msg in rx {
+            // `None` starts a new session. The encoder keeps the samples it has
+            // not framed yet and the convolution history behind them, so reusing
+            // it would feed the previous take into the new one and grow the
+            // backlog every time the player presses Start. Reloading is cheaper
+            // than threading a reset through every streaming layer below it.
+            let Some(pcm) = msg else {
+                if let Ok(fresh) = Encoder::load(&s, "", IN_RVQ) {
+                    enc = fresh;
+                }
+                continue;
+            };
             for c in enc.push(&pcm) {
                 if tx_codes.send(c).is_err() {
                     return;
@@ -294,7 +305,7 @@ fn live(
                         .iter()
                         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                         .collect();
-                    enc_tx.send(pcm).ok();
+                    enc_tx.send(Some(pcm)).ok();
                 }
                 Ok(Message::Text(t)) => {
                     let v: Value = serde_json::from_str(t.as_str()).unwrap_or(Value::Null);
@@ -340,6 +351,9 @@ fn live(
                         Some("start") => {
                             eng.reset(seed);
                             dec.reset();
+                            // Drop the previous take's buffered samples before the drain,
+                            // so the codes that come back are all from this session.
+                            enc_tx.send(None).ok();
                             skipping = true;
                             while codes_rx.try_recv().is_ok() {}
                             latest_input = None;
