@@ -3,7 +3,7 @@
 //   node tools/live_client.mjs input.wav out.wav [seconds] [port]
 import fs from 'node:fs';
 
-const [inPath, outPath, secs = '20', port = '7383'] = process.argv.slice(2);
+const [inPath, outPath, secs = '20', port = '7383', takeover = ''] = process.argv.slice(2);
 const wav = fs.readFileSync(inPath);
 let o = 12, data = null, ch = 2;
 while (o < wav.length) {
@@ -13,7 +13,7 @@ while (o < wav.length) {
   o += 8 + n + (n & 1);
 }
 const frames = Math.min(Number(secs) * 25, Math.floor(data.length / (2 * ch) / 1920));
-const ws = new WebSocket(`ws://127.0.0.1:${port}/v1/music/live`);
+const ws = new WebSocket(`ws://127.0.0.1:${port}/v1/music/live${takeover ? '?takeover=1' : ''}`);
 ws.binaryType = 'arraybuffer';
 const out = [];
 let t0 = 0, late = 0, worst = 0, sentIn = 0, timer = null;

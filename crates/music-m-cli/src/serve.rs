@@ -43,6 +43,10 @@ fn lead() -> usize {
 /// 而不是只显示一个离线状态。
 static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Bumped by a client that asks to take the model over. A running session
+/// notices that its own number went stale and lets go of the engine.
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct BusyGuard;
 impl BusyGuard {
     fn take() -> Self {
@@ -154,6 +158,10 @@ fn ui_dir() -> Option<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os("MUSIC_M_UI") {
         tried.push(std::path::PathBuf::from(dir));
     }
+    // The repo's web/live comes before the copy next to the exe: that copy is
+    // made at install time, so editing the source and still serving the stale
+    // copy is exactly how a page ends up looking like nothing ever changed.
+    tried.push(std::path::PathBuf::from("web/live"));
     tried.push(std::path::PathBuf::from("ui"));
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -161,7 +169,6 @@ fn ui_dir() -> Option<std::path::PathBuf> {
         tried.push(dir.join("ui"));
         tried.push(dir.join("../../web/live"));
     }
-    tried.push(std::path::PathBuf::from("web/live"));
     tried.into_iter().find(|p| p.join("index.html").is_file())
 }
 
@@ -217,14 +224,15 @@ fn handle(
     _port: u16,
 ) -> Result<()> {
     let head = peek_head(&stream)?;
-    let path = head
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or("/")
+    let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+    let path = target.split('?').next().unwrap_or("/").to_string();
+    // `?takeover=1` is sent by a player who pressed Start: it may bump the
+    // running session out. A tab that merely reconnects on its own must not,
+    // or two windows would keep kicking each other.
+    let takeover = target
         .split('?')
-        .next()
-        .unwrap_or("/")
-        .to_string();
+        .nth(1)
+        .is_some_and(|q| q.split('&').any(|kv| kv == "takeover=1"));
     if !local(&head) {
         let mut s = stream;
         let mut sink = [0u8; 8192];
@@ -294,12 +302,28 @@ fn handle(
     if path != "/v1/music/live" {
         return reply(stream, "404 Not Found", r#"{"error":"not found"}"#);
     }
-    // Only one session can drive the model; a second one is told so instead of
-    // queueing behind the first.
-    let mut guard = match eng.try_lock() {
-        Ok(g) => g,
-        Err(_) => {
-            return reply(stream, "409 Conflict", r#"{"error":"a session is already running"}"#);
+    // Only one session can drive the model. A plain second connection is told
+    // so; a takeover bumps the epoch, which makes the running session let go,
+    // and then waits for the lock instead of queueing behind it forever.
+    let epoch = if takeover {
+        EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    } else {
+        EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let deadline = Instant::now() + Duration::from_secs(if takeover { 5 } else { 0 });
+    let mut guard = loop {
+        match eng.try_lock() {
+            Ok(g) => break g,
+            Err(_) => {
+                if Instant::now() >= deadline {
+                    return reply(
+                        stream,
+                        "409 Conflict",
+                        r#"{"error":"a session is already running"}"#,
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     };
     let _busy = BusyGuard::take();
@@ -307,7 +331,7 @@ fn handle(
     ws.get_ref()
         .set_read_timeout(Some(Duration::from_millis(2)))?;
     ws.get_ref().set_nodelay(true)?;
-    live(&mut ws, &mut guard, model, id)
+    live(&mut ws, &mut guard, model, id, epoch)
 }
 
 /// Background helpers for one connection: the encoder (input track to codes)
@@ -418,6 +442,7 @@ fn live(
     eng: &mut Engine,
     model: &Path,
     id: &str,
+    epoch: u64,
 ) -> Result<()> {
     let codec = model.join("spectrostream/codec.safetensors");
     let (enc_tx, codes_rx) = spawn_encoder(codec.clone());
@@ -595,6 +620,14 @@ fn live(
         // still holds the only engine session. Release it so a fresh window can
         // take over instead of getting a 409 forever.
         if !started && connected_at.elapsed() >= Duration::from_secs(12) {
+            return Ok(());
+        }
+        // A window that pressed Start asked to take the model over.
+        if EPOCH.load(std::sync::atomic::Ordering::Relaxed) != epoch {
+            let _ = send_json(
+                ws,
+                json!({"type":"error","message":"another window took over the model"}),
+            );
             return Ok(());
         }
     }

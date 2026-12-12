@@ -233,6 +233,7 @@ const I18N = {
     "net.offline":"offline","net.idle":"空闲（点开始会自动连接）","net.ready":"ready","net.err":"失败",
     "embed.note":"麦克风在预览窗里会被浏览器拒绝（iframe 没有权限）。点右边按钮在新标签页打开，就能正常授权。",
     "net.busy":"模型被占用","net.wait":"等待连接",
+    "net.kicked":"模型被另一个窗口接管了",
     "net.busyHint":"另一个窗口正在使用模型（一次只能跑一个会话）。关掉那个窗口，这里会自动连上。",
     "mic.denied":"权限被拒绝：在地址栏左侧的图标里允许麦克风，然后刷新。",
     "mic.none":"没有找到麦克风设备。","mic.busy":"麦克风被其它程序占用。"
@@ -248,6 +249,7 @@ const I18N = {
     "net.offline":"offline","net.idle":"idle (Start connects)","net.ready":"ready","net.err":"failed",
     "embed.note":"The preview pane runs this page in an iframe without microphone permission, so the browser refuses. Open it in its own tab and the prompt appears.",
     "net.busy":"model busy","net.wait":"waiting",
+    "net.kicked":"another window took the model over",
     "net.busyHint":"Another window is using the model — only one session can run. Close it and this page reconnects by itself.",
     "mic.denied":"Permission denied: allow the microphone from the icon in the address bar, then reload.",
     "mic.none":"No microphone found.","mic.busy":"The microphone is busy in another app."
@@ -342,12 +344,30 @@ async function explainOffline(){
   // Only a page that is waiting for / running a take may keep grabbing the one
   // engine session. An idle tab retrying every 2.5 s connects and then holds
   // the model forever, so every other window gets a 409 and START looks dead.
-  if (S.pendingStart || S.playing) retry = setTimeout(connect, 2500);
+  // A page still waiting for its own Start may ask for a takeover; a page that
+  // was merely playing and lost the socket just waits for the model to free up.
+  if (S.pendingStart || S.playing) retry = setTimeout(() => connect(!!S.pendingStart), 2500);
 }
-function connect(){
+// Ask the server what it is doing without taking the model: an idle tab must
+// not hold the only session, but it must not claim "offline" either.
+async function showStatus(){
+  try{
+    const r = await fetch("/v1/status");
+    if (!r.ok) throw new Error("status");
+    const busy = (await r.json()).busy;
+    $("net").textContent = busy ? t("net.busy") : t("net.idle");
+    $("net").style.color = busy ? "#e8b44a" : "#6f6e6a";
+  }catch{
+    $("net").textContent = t("net.offline"); $("net").style.color = "#6f6e6a";
+  }
+}
+function connect(takeover){
   if (S.ws){ try{S.ws.close();}catch{} S.ws=null; }
   S.ready=false; $("net").textContent=t("net.idle"); $("net").style.color="#6f6e6a";
-  let ws; try{ ws=new WebSocket(addr()+"/v1/music/live"); }
+  // Only a player who pressed Start may bump the running session out; a tab
+  // that reconnects by itself must not, or two windows would keep kicking
+  // each other.
+  let ws; try{ ws=new WebSocket(addr()+"/v1/music/live"+(takeover?"?takeover=1":"")); }
   catch(e){ $("net").textContent=t("net.err"); return; }
   ws.binaryType="arraybuffer"; S.ws=ws;
   ws.onopen = () => ws.send(JSON.stringify(cfg()));
@@ -360,7 +380,8 @@ function connect(){
         $("stModel").textContent=m.model||"music-m";
         if (S.pendingStart){ S.pendingStart=false; doStart(); } }
       else if (m.type==="stats") stats(m);
-      else if (m.type==="error") console.warn(m.message);
+      else if (m.type==="error"){ console.warn(m.message);
+        if (/took over/.test(m.message||"")) { $("net").textContent=t("net.kicked"); $("net").style.color="#e8b44a"; } }
       return;
     }
     onAudio(new Float32Array(ev.data));
@@ -461,7 +482,7 @@ function start(){
   if (!S.ready) {
     S.pendingStart = true;
     $("net").textContent = t("net.wait"); $("net").style.color = "#e8b44a";
-    connect(); return;
+    connect(true); return;
   }
   doStart();
 }
@@ -692,7 +713,7 @@ $("vol").oninput = e => {
   if (S.master) S.master.gain.value = v / 100;
 };
 $("addr").value = localStorage.getItem("mrt3.addr") || `ws://${location.host}`;
-$("addr").onchange = e => { localStorage.setItem("mrt3.addr",e.target.value); connect(); };
+$("addr").onchange = e => { localStorage.setItem("mrt3.addr",e.target.value); connect(false); };
 $("stage").ondragover = e => { e.preventDefault(); $("dropHint").classList.add("over"); };
 $("stage").ondragleave = () => $("dropHint").classList.remove("over");
 $("stage").ondrop = e => { e.preventDefault(); $("dropHint").classList.remove("over");
@@ -746,12 +767,13 @@ function applyLang(){
 if(!lang) $("langPick").classList.remove("hide");
 document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   lang=b.dataset.pick; localStorage.setItem("mrt3.lang",lang);
-  $("langPick").classList.add("hide"); applyLang();
+  $("langPick").classList.add("hide"); applyLang(); showStatus();
 });
 const BUILD = "2026-12-12·38";
 $("build").textContent = BUILD;
 renderPresets(); renderRoles();
 if (lang) { applyLang(); }
+showStatus();
 requestAnimationFrame(frame);
 </script>
 </body>
