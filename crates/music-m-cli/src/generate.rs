@@ -11,8 +11,16 @@ use music_m_core::store::Store;
 use music_m_core::system::{output_code, to_int16};
 use music_m_gpu::Engine;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
+
+/// Time the decoder thread spends inside `Decoder::step`, in microseconds.
+/// Push-to-receive latency in the frame loop mixes this with scheduling noise,
+/// so the loop reports the two separately when tracing.
+pub static DECODE_US: AtomicU64 = AtomicU64::new(0);
+pub static DECODE_N: AtomicU64 = AtomicU64::new(0);
+pub static DECODE_WORST_US: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Args, Debug)]
 pub struct GenerateArgs {
@@ -80,6 +88,10 @@ impl DecodeThread {
             std::thread::Builder::new()
                 .name("decoder".into())
                 .spawn(move || -> Result<()> {
+                    // Deadline-driven work: without MMCSS this thread is
+                    // throttled behind any foreground window and the decoder
+                    // falls behind the 40 ms budget for good.
+                    crate::rt::pro_audio_thread();
                     let mut s = Store::new();
                     let opened = s.add_file(&codec, "").and_then(|_| Decoder::load(&s, ""));
                     let mut dec = match opened {
@@ -92,9 +104,40 @@ impl DecodeThread {
                             return Err(e);
                         }
                     };
+                    // Half the work, half the output: `MUSIC_M_DECODE_HALF=0`
+                    // synthesises the left channel only. Measured, not assumed —
+                    // the two halves already run in parallel, so the saving is
+                    // smaller than the halved arithmetic suggests.
+                    if let Ok(v) = std::env::var("MUSIC_M_DECODE_HALF")
+                        && let Ok(h) = v.parse::<usize>()
+                    {
+                        dec.set_half(Some(h & 1));
+                    }
+                    // `MUSIC_M_DECODE_DUAL=1`: one decoder per stereo half, run
+                    // side by side. Measured worse than a single decoder on this
+                    // machine (80% of realtime, 56 underruns in 14 s against 0
+                    // for the mono path below): two pools competing for the same
+                    // cores cost more than the extra half they save. Kept behind
+                    // a flag so the comparison can be re-run on other hardware.
+                    let dual = std::env::var("MUSIC_M_DECODE_DUAL").as_deref() == Ok("1");
+                    let mut dec_r = if dual {
+                        match Decoder::load(&s, "") {
+                            Ok(mut d) => {
+                                d.set_half(Some(1));
+                                dec.set_half(Some(0));
+                                Some(d)
+                            }
+                            Err(_) => None,
+                        }
+                    } else {
+                        None
+                    };
                     for msg in rx_tok {
                         let Some(tokens) = msg else {
                             dec.reset();
+                            if let Some(d) = dec_r.as_mut() {
+                                d.reset();
+                            }
                             // An empty frame marks where the new stream starts.
                             if tx_pcm.send(Vec::new()).is_err() {
                                 break;
@@ -102,7 +145,25 @@ impl DecodeThread {
                             continue;
                         };
                         let codes: Vec<i32> = tokens.iter().map(|&t| output_code(t)).collect();
-                        if tx_pcm.send(dec.step(&codes)).is_err() {
+                        let t = Instant::now();
+                        let pcm = match dec_r.as_mut() {
+                            Some(right) => {
+                                let (mut l, r) = rayon::join(|| dec.step(&codes), || right.step(&codes));
+                                // Each half leaves the other channel silent, so
+                                // the stereo frame is the left of one and the
+                                // right of the other.
+                                for k in 0..l.len() / 2 {
+                                    l[2 * k + 1] = r[2 * k + 1];
+                                }
+                                l
+                            }
+                            None => dec.step(&codes),
+                        };
+                        let us = t.elapsed().as_micros() as u64;
+                        DECODE_US.fetch_add(us, Ordering::Relaxed);
+                        DECODE_N.fetch_add(1, Ordering::Relaxed);
+                        DECODE_WORST_US.fetch_max(us, Ordering::Relaxed);
+                        if tx_pcm.send(pcm).is_err() {
                             break;
                         }
                     }
@@ -143,6 +204,27 @@ pub fn read_wav(path: &Path) -> Result<(Vec<f32>, usize, usize)> {
 }
 
 /// Style tokens from text and audio prompts (equal-weight blend of embeddings).
+/// Style tokens of text prompts with an already-loaded MusicCoCa.
+///
+/// `style_tokens` reopens the whole model on every call; live mode keeps one
+/// instance and uses this, or every prompt change costs seconds of model
+/// loading before the new style reaches the engine.
+pub fn style_tokens_with(coca: &MusicCoca, prompts: &[String]) -> Result<[i32; STYLE_RVQ]> {
+    let mut style = [MASKED; STYLE_RVQ];
+    if prompts.is_empty() {
+        return Ok(style);
+    }
+    let mut sum = vec![0.0f32; 768];
+    for p in prompts {
+        for (a, b) in sum.iter_mut().zip(coca.embed_text(p, Some(0))?) {
+            *a += b;
+        }
+    }
+    let toks = coca.tokenize(&l2_normalize(&sum))?;
+    style.copy_from_slice(&toks[..STYLE_RVQ]);
+    Ok(style)
+}
+
 pub fn style_tokens(
     model: &Path,
     prompts: &[String],

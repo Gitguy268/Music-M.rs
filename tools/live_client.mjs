@@ -3,7 +3,7 @@
 //   node tools/live_client.mjs input.wav out.wav [seconds] [port]
 import fs from 'node:fs';
 
-const [inPath, outPath, secs = '20', port = '7383'] = process.argv.slice(2);
+const [inPath, outPath, secs = '20', port = '7383', takeover = ''] = process.argv.slice(2);
 const wav = fs.readFileSync(inPath);
 let o = 12, data = null, ch = 2;
 while (o < wav.length) {
@@ -13,11 +13,19 @@ while (o < wav.length) {
   o += 8 + n + (n & 1);
 }
 const frames = Math.min(Number(secs) * 25, Math.floor(data.length / (2 * ch) / 1920));
-const ws = new WebSocket(`ws://127.0.0.1:${port}/v1/music/live`);
+const ws = new WebSocket(`ws://127.0.0.1:${port}/v1/music/live${takeover ? '?takeover=1' : ''}`);
 ws.binaryType = 'arraybuffer';
 const out = [];
 let t0 = 0, late = 0, worst = 0, sentIn = 0, timer = null;
 const BUFFER_MS = 200; // the player's buffer: audio may arrive this late before it is heard
+
+ws.onerror = (e) => console.error('socket error:', e.message || e.type || e);
+ws.onclose = (e) => { if (out.length < frames) console.error(`socket closed early: ${e.code} ${e.reason}, got ${out.length}/${frames} frames`); };
+// A refused/stalled session must not hang forever with no output.
+setTimeout(() => {
+  console.error(`timeout: got ${out.length}/${frames} frames`);
+  process.exit(1);
+}, (Number(secs) + 20) * 1000).unref?.();
 
 ws.onmessage = (ev) => {
   if (typeof ev.data === 'string') {

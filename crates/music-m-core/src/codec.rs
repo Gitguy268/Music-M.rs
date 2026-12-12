@@ -47,6 +47,59 @@ pub(crate) fn elu(frames: &[Frame]) -> Vec<Frame> {
         .collect()
 }
 
+/// Counters for the codec's matrix multiplies, so a slow path can be traced to
+/// kernel shape rather than guessed at. Off unless someone reads them.
+pub mod gemm_stats {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    pub static CALLS: AtomicUsize = AtomicUsize::new(0);
+    /// Calls whose row count is small enough that a tuned kernel cannot fill its pipeline.
+    pub static NARROW: AtomicUsize = AtomicUsize::new(0);
+    pub static MACS: AtomicU64 = AtomicU64::new(0);
+
+    static LOG: AtomicBool = AtomicBool::new(false);
+    /// `(m, k, n, rsa, rsc)` — the strides matter: a causal conv's A rows
+    /// overlap, so its leading dimension is smaller than k.
+    static SHAPES: Mutex<Vec<(usize, usize, usize, usize, usize)>> = Mutex::new(Vec::new());
+
+    /// Testing aid: record the exact GEMM shapes of one decode/encode frame,
+    /// so a GPU offload benchmark measures the real workload. Off by default.
+    pub fn log_shapes(on: bool) {
+        LOG.store(on, Ordering::Relaxed);
+    }
+
+    pub fn take_shapes() -> Vec<(usize, usize, usize, usize, usize)> {
+        std::mem::take(&mut *SHAPES.lock().unwrap())
+    }
+
+    pub fn reset() {
+        CALLS.store(0, Ordering::Relaxed);
+        NARROW.store(0, Ordering::Relaxed);
+        MACS.store(0, Ordering::Relaxed);
+    }
+
+    /// (calls, narrow calls, multiply-accumulates)
+    pub fn snapshot() -> (usize, usize, u64) {
+        (
+            CALLS.load(Ordering::Relaxed),
+            NARROW.load(Ordering::Relaxed),
+            MACS.load(Ordering::Relaxed),
+        )
+    }
+
+    pub(crate) fn record(m: usize, k: usize, n: usize, rsa: usize, rsc: usize) {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        if m <= 16 {
+            NARROW.fetch_add(1, Ordering::Relaxed);
+        }
+        MACS.fetch_add((m as u64) * (k as u64) * (n as u64), Ordering::Relaxed);
+        if LOG.load(Ordering::Relaxed) {
+            SHAPES.lock().unwrap().push((m, k, n, rsa, rsc));
+        }
+    }
+}
+
 /// `C[m][n] += A[m][k] · B[k][n]`, with row strides `rsa`, `n` for B and
 /// `rsc` (all columns contiguous).
 #[allow(clippy::too_many_arguments)]
@@ -63,6 +116,7 @@ fn gemm_acc(
     if m == 0 {
         return;
     }
+    gemm_stats::record(m, k, n, rsa, rsc);
     assert!(a.len() > (m - 1) * rsa + k - 1 && b.len() >= k * n && c.len() > (m - 1) * rsc + n - 1);
     #[cfg(target_os = "macos")]
     if !matches!(std::env::var("MUSIC_M_NO_ACCELERATE").as_deref(), Ok("1")) {
@@ -85,6 +139,38 @@ fn gemm_acc(
                 rsc as i32,
             )
         };
+        return;
+    }
+    // The `gemm` crate keeps a runtime-dispatched SIMD kernel and, unlike
+    // matrixmultiply, does not cap its owner thread pool at four threads.
+    // `MUSIC_M_GEMM=mm` restores the old path for A/B measurement.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !matches!(std::env::var("MUSIC_M_GEMM").as_deref(), Ok("mm")) {
+        // SAFETY: the bounds above cover every element the strides address, and
+        // the destination is a distinct mutable slice.
+        unsafe {
+            gemm::gemm(
+                m,
+                n,
+                k,
+                c.as_mut_ptr(),
+                1,
+                rsc as isize,
+                true,
+                a.as_ptr(),
+                1,
+                rsa as isize,
+                b.as_ptr(),
+                1,
+                n as isize,
+                1.0f32,
+                1.0f32,
+                false,
+                false,
+                false,
+                par(),
+            );
+        }
         return;
     }
     // SAFETY: the bounds above cover every element the strides address.
@@ -206,6 +292,11 @@ impl<'a> CausalConv<'a> {
         let c = &self.conv;
         let pad_l = c.kf.saturating_sub(self.sf) / 2;
         let mut out = Vec::new();
+        // Halo buffer reused across frames and layers: `pad_l` zero rows in front,
+        // `kf` behind. With it, every output row reads a contiguous run of `kf`
+        // input rows, so all frequency taps collapse into one GEMM per time tap.
+        let mut halo: Vec<f32> = Vec::new();
+        let weight_row = c.cin * c.cout;
         for x in input {
             if self.history.is_empty() {
                 for _ in 0..c.kt.saturating_sub(self.st) {
@@ -224,33 +315,26 @@ impl<'a> CausalConv<'a> {
             let mut y = bias_frame(fout, &c.b);
             for kt in 0..c.kt {
                 let src = &self.history[base + kt];
-                for kf in 0..c.kf {
-                    // Output rows f read input row g = f*sf + kf - pad_l, kept inside [0, F).
-                    let off = kf as isize - pad_l as isize;
-                    let f_lo = if off < 0 {
-                        ((-off) as usize).div_ceil(self.sf)
-                    } else {
-                        0
-                    };
-                    let f_hi = fout.min(
-                        ((x.f as isize - off + self.sf as isize - 1) / self.sf as isize).max(0)
-                            as usize,
-                    );
-                    if f_lo >= f_hi {
-                        continue;
-                    }
-                    let g0 = (f_lo * self.sf) as isize + off;
-                    gemm_acc(
-                        f_hi - f_lo,
-                        c.cin,
-                        c.cout,
-                        &src.v[g0 as usize * c.cin..],
-                        self.sf * c.cin,
-                        c.tap(kt, kf),
-                        &mut y.v[f_lo * c.cout..],
-                        c.cout,
-                    );
+                let body = pad_l * c.cin;
+                let need = body + src.v.len() + c.kf * c.cin;
+                if halo.len() < need {
+                    halo.resize(need, 0.0);
                 }
+                halo[..body].fill(0.0);
+                halo[body..body + src.v.len()].copy_from_slice(&src.v);
+                halo[body + src.v.len()..need].fill(0.0);
+                // Row 0 of the halo is input row -pad_l, so output row f starts at
+                // (f*sf) rows in and steps sf rows at a time.
+                gemm_acc(
+                    fout,
+                    c.kf * c.cin,
+                    c.cout,
+                    &halo,
+                    self.sf * c.cin,
+                    &c.w[kt * c.kf * weight_row..(kt + 1) * c.kf * weight_row],
+                    &mut y.v,
+                    c.cout,
+                );
             }
             out.push(y);
             while self.history.len() > c.kt.saturating_sub(self.st) {
@@ -268,6 +352,12 @@ pub struct ConvTranspose<'a> {
     sf: usize,
     history: VecDeque<Frame>,
     flip: bool,
+    /// Repacked kernel, `[kt][cin][kf*cout]`, flip already applied.
+    wb: Vec<f32>,
+    /// The flip value `wb` was built for, so a later `set_flip` rebuilds it.
+    wb_flip: Option<bool>,
+    /// GEMM output, `[fin][kf*cout]`, reused across frames.
+    col: Vec<f32>,
 }
 
 impl<'a> ConvTranspose<'a> {
@@ -278,7 +368,38 @@ impl<'a> ConvTranspose<'a> {
             sf,
             history: VecDeque::new(),
             flip: true,
+            wb: Vec::new(),
+            wb_flip: None,
+            col: Vec::new(),
         }
+    }
+
+    /// Repack the kernel as `[kf][out]` per input channel, with the flip already
+    /// applied, so one GEMM produces every tap's contribution at once. Costs one
+    /// pass over the weights; the decoder holds twelve of these, once per load.
+    fn rebuild_wb(&mut self) {
+        let (kt, kf, cin, cout) = (
+            self.conv.kt,
+            self.conv.kf,
+            self.conv.cin,
+            self.conv.cout,
+        );
+        let m = kf * cout;
+        let flip = self.flip;
+        let mut wb = vec![0.0f32; kt * cin * m];
+        for kt_i in 0..kt {
+            let src_kt = if flip { kt - 1 - kt_i } else { kt_i };
+            for ci in 0..cin {
+                for kf_i in 0..kf {
+                    let src_kf = if flip { kf - 1 - kf_i } else { kf_i };
+                    let s = ((src_kt * kf + src_kf) * cin + ci) * cout;
+                    let d = (kt_i * cin + ci) * m + kf_i * cout;
+                    wb[d..d + cout].copy_from_slice(&self.conv.w[s..s + cout]);
+                }
+            }
+        }
+        self.wb = wb;
+        self.wb_flip = Some(flip);
     }
 
     fn reset(&mut self) {
@@ -286,8 +407,10 @@ impl<'a> ConvTranspose<'a> {
     }
 
     fn step(&mut self, input: &[Frame]) -> Vec<Frame> {
-        let c = &self.conv;
-        let keep = c.kt.div_ceil(self.st);
+        if self.wb_flip != Some(self.flip) {
+            self.rebuild_wb();
+        }
+        let keep = self.conv.kt.div_ceil(self.st);
         let mut out = Vec::new();
         for x in input {
             self.history.push_back(x.clone());
@@ -297,39 +420,68 @@ impl<'a> ConvTranspose<'a> {
             let fin = x.f;
             let fout = fin * self.sf;
             let n = self.history.len();
-            for phase in 0..self.st {
+            let st = self.st;
+            let sf = self.sf;
+            let (cin, cout, kf, kt) = (self.conv.cin, self.conv.cout, self.conv.kf, self.conv.kt);
+            let m = kf * cout;
+            let bias = &self.conv.b;
+            // Split borrows so the GEMM can write the column buffer while the
+            // history and the repacked weights are read.
+            let Self {
+                history,
+                wb,
+                col,
+                ..
+            } = self;
+            for phase in 0..st {
                 // Output time index relative to the newest input: tau = t*st + phase.
-                let mut y = bias_frame(fout, &c.b);
+                let mut y = bias_frame(fout, bias);
                 // Inputs back in time: d = 0 is the newest.
                 for d in 0..n {
-                    let kt = d * self.st + phase;
-                    if kt >= c.kt {
+                    let kt_i = d * st + phase;
+                    if kt_i >= kt {
                         continue;
                     }
-                    let src = &self.history[n - 1 - d];
-                    // Frequency: input g feeds output f = g*sf + kf - 1.
-                    for kf in 0..c.kf {
-                        let g_lo = if kf == 0 { 1 } else { 0 }; // f >= 0
-                        let g_hi = fin.min((fout + 1 - kf).div_ceil(self.sf)); // f < fout
-                        if g_lo >= g_hi {
-                            continue;
+                    let src = &history[n - 1 - d];
+                    // One GEMM per time tap covers all frequency taps:
+                    // col[g][kf*cout + oc] = sum_cin src[g][cin] * w[kf][cin][oc].
+                    let need = fin * m;
+                    if col.len() < need {
+                        col.resize(need, 0.0);
+                    }
+                    // col[g][kf*cout + oc] = sum_cin src[g][cin] * w[kf][cin][oc]
+                    let need = fin * m;
+                    if col.len() < need {
+                        col.resize(need, 0.0);
+                    }
+                    gemm_out(
+                        fin,
+                        cin,
+                        m,
+                        &src.v,
+                        cin,
+                        &wb[kt_i * cin * m..(kt_i + 1) * cin * m],
+                        col,
+                        m,
+                    );
+                    // col2im: output row f takes every (g, kf) with f = g*sf + kf - 1.
+                    // Contiguous reads: one tap's channels sit together in `col`.
+                    for f in 0..fout {
+                        let dst = &mut y.v[f * cout..(f + 1) * cout];
+                        for kf_i in 0..kf {
+                            let num = f as isize + 1 - kf_i as isize;
+                            if num < 0 || (num as usize) % sf != 0 {
+                                continue;
+                            }
+                            let g = num as usize / sf;
+                            if g >= fin {
+                                continue;
+                            }
+                            let from = &col[g * m + kf_i * cout..][..cout];
+                            for (a, b) in dst.iter_mut().zip(from) {
+                                *a += *b;
+                            }
                         }
-                        let (tt, ff) = if self.flip {
-                            (c.kt - 1 - kt, c.kf - 1 - kf)
-                        } else {
-                            (kt, kf)
-                        };
-                        let f0 = g_lo * self.sf + kf - 1;
-                        gemm_acc(
-                            g_hi - g_lo,
-                            c.cin,
-                            c.cout,
-                            &src.v[g_lo * c.cin..],
-                            c.cin,
-                            c.tap(tt, ff),
-                            &mut y.v[f0 * c.cout..],
-                            self.sf * c.cout,
-                        );
                     }
                 }
                 out.push(y);
@@ -337,6 +489,81 @@ impl<'a> ConvTranspose<'a> {
         }
         out
     }
+}
+
+/// How the `gemm` crate should parallelise a single call.
+///
+/// The codec is given a small, capped Rayon pool by the CLI (see
+/// `MUSIC_M_THREADS`), so entering it is bounded and cannot starve the thread
+/// that submits GPU work. `MUSIC_M_GEMM=serial` forces single-threaded calls for
+/// A/B measurement.
+#[cfg(not(target_arch = "wasm32"))]
+fn par() -> gemm::Parallelism {
+    match std::env::var("MUSIC_M_GEMM").as_deref() {
+        Ok("serial") => gemm::Parallelism::None,
+        _ => gemm::Parallelism::Rayon(0),
+    }
+}
+
+/// `C[m][n] = A[m][k] · B[k][n]`, overwriting C instead of accumulating.
+///
+/// The transposed convolution reuses one column buffer across time taps, so the
+/// stale previous result must not be added in.
+fn gemm_out(m: usize, k: usize, n: usize, a: &[f32], rsa: usize, b: &[f32], c: &mut [f32], rsc: usize) {
+    if m == 0 || n == 0 {
+        return;
+    }
+    gemm_stats::record(m, k, n, rsa, rsc);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: bounds mirror `gemm_acc`; `read_dst` is false so the stale
+        // contents of C are never read.
+        unsafe {
+            gemm::gemm(
+                m,
+                n,
+                k,
+                c.as_mut_ptr(),
+                1,
+                rsc as isize,
+                false,
+                a.as_ptr(),
+                1,
+                rsa as isize,
+                b.as_ptr(),
+                1,
+                n as isize,
+                1.0f32,
+                1.0f32,
+                false,
+                false,
+                false,
+                par(),
+            );
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        for row in c[..m * rsc].chunks_mut(rsc) {
+            row[..n].fill(0.0);
+        }
+        gemm_acc(m, k, n, a, rsa, b, c, rsc);
+    }
+}
+
+/// Testing aid: the very CPU kernel a GPU offload would replace, with the
+/// same strides and accumulation as the codec. `c` must already hold the bias.
+pub fn gemm_cpu_ref(
+    m: usize,
+    k: usize,
+    n: usize,
+    a: &[f32],
+    rsa: usize,
+    b: &[f32],
+    c: &mut [f32],
+    rsc: usize,
+) {
+    gemm_acc(m, k, n, a, rsa, b, c, rsc);
 }
 
 pub(crate) fn pointwise(conv: &Conv, frames: &[Frame]) -> Vec<Frame> {
@@ -647,8 +874,10 @@ impl<'a> Decoder<'a> {
 
     /// One code frame to 1920 stereo samples (interleaved L, R).
     pub fn step(&mut self, codes: &[i32]) -> Vec<f32> {
-        let spec = self.spectrogram(codes, |_, _| {});
-        self.finish_frame(&spec)
+        crate::pools::with_decode(|| {
+            let spec = self.spectrogram(codes, |_, _| {});
+            self.finish_frame(&spec)
+        })
     }
 
     /// Inverse STFT of one code frame's spectrogram frames.

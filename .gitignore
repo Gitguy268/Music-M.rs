@@ -6,3 +6,4 @@
 !/crates/*/tests/data/*.wav
 /web/pkg/
 node_modules/
+tools/__pycache__/

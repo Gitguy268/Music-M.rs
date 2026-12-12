@@ -32,3 +32,11 @@ magenta-community PyTorch port of Magenta RealTime 3.
 
 Rust crates used are listed in Cargo.lock; all are MIT, Apache-2.0, BSD,
 Zlib, ISC or Unicode licensed.
+
+Fork additions (2026, superalp1985)
+-----------------------------------
+The work added in this fork — the native live client (tools/live_native.py,
+tools/live_native_test.py), the real-time thread scheduling (crates/music-m-cli/
+src/rt.rs), the GPU GEMM and STFT primitives, and the performance changes in the
+codec, encoder and serve loop — is licensed under the MIT License (see
+LICENSE-MIT). Upstream files keep the Apache License 2.0 above.

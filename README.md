@@ -1,168 +1,381 @@
 <div align="center">
 
-<img src="web/icon.svg" width="72" alt="">
+<img src="docs/hero.png" width="820" alt="">
 
-# Music-M.rs
+# Music-M.rs · Windows 实时伴奏 / Real-Time Accompaniment on Windows
 
-Google's Magenta RealTime 3 live music model, rebuilt in Rust. It plays along with you in real time on a laptop GPU, and it also runs in a browser tab.
+**中文** · **English**（同一文件双语 / bilingual in one file）
 
-[Try it in the browser](https://gitguy268.github.io/Music-M.rs/) · [Weights on Hugging Face](https://huggingface.co/Lucasgitguy-co/Music-M.rs) · [Install](#install) · [Use](#use) · [Results](#results) · [How it works](#how-it-works)
+Google Magenta RealTime 3 的 Rust 实现，**在 Windows 笔记本上完整跑通并实测实时**。
+给它一句风格提示词和一段你的声音，它每 40 毫秒回一段伴奏，**不含你的原声**。
 
-[![CI](https://github.com/Gitguy268/Music-M.rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Gitguy268/Music-M.rs/actions/workflows/ci.yml)
-[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
-[![Weights: CC-BY-4.0](https://img.shields.io/badge/weights-CC--BY--4.0-orange)](https://huggingface.co/Lucasgitguy-co/Music-M.rs)
+Google's Magenta RealTime 3 rebuilt in Rust, **running live on a Windows laptop and measured in real time**.
+Give it a style prompt and your own sound; it answers with accompaniment every 40 ms, **without your own voice in it**.
+
+[![我们的代码 / Our code: MIT](https://img.shields.io/badge/our%20code-MIT-green)](LICENSE-MIT)
+[![上游 / Upstream: Apache-2.0](https://img.shields.io/badge/upstream-Apache--2.0-blue)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/rust-2024-black)](Cargo.toml)
+[![Release](https://img.shields.io/badge/release-v1.0.0-brightgreen)](https://github.com/superalp1985/Music-M.rs/releases)
 
-<img src="docs/screenshot.png" width="640" alt="The Music-M.rs web page after making 6 seconds of music from the prompt funky bass and drums">
+**仓库 / Repository：<https://github.com/superalp1985/Music-M.rs>**
+
+[⬇ 下载一键安装包（4 个文件）/ Download the installer (4 files)](https://github.com/superalp1985/Music-M.rs/releases/latest)
+
+自带 Python 运行时与全部依赖，自带 q8 模型权重，不需要另外安装或下载任何东西。
+Python runtime, all dependencies and the q8 weights ship with the package; nothing else to install or download.
 
 </div>
 
-[Magenta RealTime 3](https://huggingface.co/google/magenta-realtime-3) is a 2.3B parameter model from Google DeepMind. You give it a style (text like "funky bass and drums", or a piece of audio) and optionally a track to accompany, and it streams 48 kHz stereo music back, 40 ms at a time. Google's runtime is Python with MLX, JAX and C++ and runs on Apple computers. I rewrote all three parts of the model in Rust:
+---
 
-| part | what it does | where it runs here |
+# 中文
+
+## 成果
+
+| 指标 | 结果 |
+| --- | --- |
+| 端到端每帧耗时（q8） | 86.9 ms → **35.6 ms** |
+| 实时比 RTF | 2.17× → **0.89×** |
+| 连续实时播放 | 16 秒 388 帧，**欠载 0、丢帧 0** |
+| 提示词生效 | 12 个预设 **全部生效**，切换 2.3–2.7 秒 |
+| STFT（480×960 DFT） | 4.407 ms（CPU）→ **0.247 ms（GPU）** |
+| 编码器整体 | 17.5 ms → **14.3 ms** |
+| 离线整曲伴奏 | 259.5 秒清唱，6487 帧，39.6 ms/帧，RTF 0.99 |
+| 浏览器界面回归测试 | **45 / 45 通过** |
+
+## 我们做成了什么
+
+上游是 Google Magenta RealTime 3 的 Rust 重写，作者在 README 里写明：**Linux 与 Windows 只跑过单元测试，没有实际制作过音乐，CPU codec 在这两个平台更慢**。本仓库把它做成了一个在 Windows 上真正能用的应用。
+
+**1. Windows 完整移植**
+
+- 在 Windows + NVIDIA（Vulkan）上把整条链路跑通：GPU transformer、CPU SpectroStream、MusicCoCa 文本编码、40 ms 帧循环、音频输出。
+- 实时性能从「跑不动」做到**稳定实时**：端到端每帧 86.9 ms → 35.6 ms，RTF 2.17× → 0.89×。
+
+**2. 真正能用的前端**
+
+- **原生客户端**（PySide6 + PortAudio）：不经过浏览器，提示词、12 个预设、角色选择、五个参数滑块、录音、状态栏、指示灯一应俱全。
+- **浏览器界面**同样可用：按上游 200 ms 排期，45 项界面回归测试全部通过。
+- 界面开着也不会拖慢生成：连续 16 秒 388 帧，欠载 0、丢帧 0。
+- 两个前端都直接显示本仓库地址，点一下就打开项目主页。
+
+**3. 技术调整**
+
+| 调整 | 做了什么 | 效果 |
 | --- | --- | --- |
-| the transformer (encoder, temporal decoder, depth decoder) | turns style, role and input audio into 12 music tokens per 40 ms | GPU through wgpu: Metal, Vulkan, DX12 or WebGPU |
-| SpectroStream | turns audio into tokens and tokens into audio | CPU, beside the GPU |
-| MusicCoCa | turns a text or audio prompt into 12 style tokens | CPU, a small TFLite interpreter for Google's own files |
+| x86 CPU codec | `gemm` 隐式 GEMM 重写 Conv / ConvTranspose，解码与编码各用独立线程池 | q8 端到端 86.9 → 35.6 ms |
+| GPU STFT | 编码器 480×960 DFT 搬到 GPU 第二设备 | 4.407 → 0.247 ms，编码器 17.5 → 14.3 ms |
+| GPU GEMM 原语 | WGSL tiled / direct f32 GEMM，用真实 codec 的 752 个负载做基准 | 整帧单 pass 11.0 ms |
+| 实时调度 | MMCSS Pro Audio 线程类别 + 高优先级 | 实时线程不被后台抢占 |
+| 输入排队 | 输入帧进队列，不再覆盖最旧帧 | 队列深度稳定，不积欠账 |
+| 会话管理 | 单会话 + START 抢占 + 空闲释放 | 旧页面不会占住模型 |
+| 风格编码 | MusicCoCa 整个会话只加载一次 | 提示词切换 2.3–2.7 秒 |
+| 抖动测量 | `jitter` 子命令记录 p50 / p95 / p99 / max 与 40 ms 超限 | 用 p99 而不是平均值判断实时性 |
+| 输出规格 | 播放端 16 / 24 / 48 kHz、单声道 / 立体声可调 | 声卡负担可按机器调 |
 
-The same code builds for the command line, for a local live server and for the browser through WebAssembly.
+## 界面
 
-## Install
+原生客户端（PySide6 + PortAudio），不经过浏览器。
 
-Download the zip for your system from [Releases](https://github.com/Gitguy268/Music-M.rs/releases), or build it yourself (Rust 1.90 or later):
+<img src="docs/native-ui.png" width="820" alt="原生客户端：提示词已生效，欠载 0">
 
-```sh
-cargo install --git https://github.com/Gitguy268/Music-M.rs music-m
+- **START / STOP**：开始与停止伴奏，一次只能跑一个会话，点 START 直接接管。
+- **文件 / 麦克风**：伴奏对象可以是 WAV 文件，也可以是实时麦克风。
+- **ACTIVE ROLES**：AUTO 或手动选 DRUMS / BASS / OTHER。
+- **PROMPT + 12 个预设**：风格提示词，右侧「风格」显示服务端回传的 12 层风格 token，确认已生效。
+- **五个滑块**：伴奏音量、风格强度、原声跟随、角色强度、风格层数。
+- **指示灯**：输入与伴奏各一个，有声就闪，没声就灭。
+- **保存录音**：把这一段伴奏存成 WAV。
+- **状态栏**：队列、每帧耗时、实时比、解码耗时、欠载、已播帧数。
+- **仓库地址**：标题栏右侧与右侧面板底部各一处，点击打开 <https://github.com/superalp1985/Music-M.rs>。
+
+## 快速开始
+
+**一键安装**（Windows 10/11，64 位，NVIDIA 显卡）
+
+1. 在 [Releases](https://github.com/superalp1985/Music-M.rs/releases) 页面把 **4 个文件全部下载到同一个文件夹**：
+   - `Music-M-live-win64-app.zip`（服务、客户端、界面、安装器、启动器）
+   - `Music-M-weights-A.zip`、`Music-M-weights-B.zip`、`Music-M-weights-C.zip`（q8 模型权重分卷，共约 3.4 GB）
+2. 解压 `Music-M-live-win64-app.zip`。
+3. 双击 **`Music-M Setup.exe`**：解压权重、校验 15 个模型文件、在桌面建两个快捷方式。
+4. 双击 **`Music-M Live.exe`**（或桌面上的 `Music-M Live`）启动。
+
+装完就能用：**不需要装 Python，不需要装任何依赖，不需要另外下载模型**。包里没有任何 `.bat` 脚本，安装器和启动器都是独立 exe。
+
+```bat
+:: 或者直接用命令行
+set MUSIC_M_DECODE_HALF=0
+music-m.exe serve --model models\Music-M.rs --quant q8 --port 7383
+client\live_native.exe --file your_track.wav
 ```
 
-Then get the weights. The `q4` folder is the fast one; `q8` and `f16` are bigger and closer to the original.
+**自检**：服务起来以后，用打包好的客户端跑一遍真实伴奏并输出统计：
 
-```sh
-hf download Lucasgitguy-co/Music-M.rs --include "q4/*" "spectrostream/*" "musiccoca/*" --local-dir model
+```bat
+client\live_native.exe --file your_track.wav --selftest 15 --selftest-out result.json
 ```
 
-## Use
+`result.json` 里是已播帧数、欠载、丢帧、每帧耗时、风格 token 层数。
 
-Make 20 seconds of music from a text prompt:
+客户端已经用 PyInstaller 打成独立 exe（`client\live_native.exe`），PySide6、numpy、sounddevice、PortAudio、websocket-client 全部随包。源码在 `tools/live_native.py`，只有想改客户端时才需要 Python。
 
-```sh
-music-m generate --prompt "funky bass and drums" --duration 20 -o funk.wav
+可选环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `MUSIC_M_DECODE_HALF=0` | 解码器只合成一个声道，实时余量更大 |
+| `MUSIC_M_TRACE=1` | 打印每帧耗时、p99 最差值、队列与丢帧 |
+| `MUSIC_M_CPU_STFT=1` | 编码器 STFT 回退到 CPU |
+
+输出规格在 `tools/live_native.py` 顶部：`OUT_SR`（16000 / 24000 / 48000）、`OUT_CH`（1 / 2）、`OUT_N`。
+默认 16 kHz 单声道 16 bit，声卡负担最低；想要高音质就改成 `OUT_SR = 48000`、`OUT_CH = 2`。
+
+## 离线整曲伴奏
+
+给一段清唱，生成完整伴奏：
+
+```bat
+music-m.exe generate --model models\Music-M.rs --quant q8 ^
+  --input-audio vocal.wav --role bass+drums+other ^
+  --prompt "mandopop, asian pop, emotional piano ballad, lush strings, soft rock drums, clean electric guitar, warm bass" ^
+  -o accompaniment.wav
 ```
 
-Play a bass line along with a track you have, and mix the two:
+实测：一段 259.5 秒的清唱，6487 帧，39.6 ms/帧，RTF 0.99，输出与清唱逐帧对齐。
 
-```sh
-music-m generate --input-audio song.wav --prompt "flute" --role bass --mix -o with-bass.wav
+## 工作方式
+
+<img src="docs/pipeline.png" width="820" alt="">
+
+| 环节 | 做什么 | 跑在哪 |
+| --- | --- | --- |
+| Transformer（编码器 / 时序解码器 / 深度解码器） | 把风格、角色和输入音频变成每 40 ms 12 个音乐 token | GPU（wgpu：Vulkan / DX12 / Metal / WebGPU） |
+| SpectroStream | 音频 ↔ token | CPU，与 GPU 并行 |
+| MusicCoCa | 把文字提示词变成 12 个风格 token | CPU，整个会话只加载一次 |
+
+帧循环最多领先时钟若干帧，音频输出线程直接吃队列，不排期、不攒欠账。
+
+## 提示词
+
+12 个内置预设，全部实测生效，输出随提示词明显变化：
+
+| 预设 | 频谱质心 | 4 kHz 以上能量 |
+| --- | --- | --- |
+| 04 电影感 | 2053 Hz | 0.3% |
+| 11 金贝鼓与敦敦鼓 | 1888 Hz | 0.4% |
+| 03 摇滚 | 3272 Hz | 2.7% |
+| 08 超常态 | 4184 Hz | 13.7% |
+| 12 霓虹季风 | 4138 Hz | 7.1% |
+
+完整 12 个预设见 `tools/live_native.py` 的 `PRESETS`。
+
+## 目录
+
+仓库：
+
+```
+crates/music-m-core   模型与编解码：transformer、SpectroStream、MusicCoCa、线程池
+crates/music-m-gpu    GPU 侧：wgpu 计算内核、GEMM、STFT、引擎
+crates/music-m-cli    命令行：serve / generate / jitter / bench
+crates/music-m-web    浏览器端（WebAssembly）
+tools/live_native.py  原生实时客户端源码
+tools/live_native_test.py  客户端实时自测
+web/live/             浏览器界面
+package/              installer.py、launcher.py（安装器与启动器的源码）
+docs/                 配图与上游文档备份
 ```
 
-Other options are `--quant q4|q8|f16`, `--style-audio file.wav`, `--temperature`, `--top-k`, `--cfg-musiccoca`, `--cfg-audio`, `--cfg-role`, `--seed` and `--model <folder>`. `--role` takes the parts Google trained: bass, drums, other, and the combinations bass+drums, bass+other, drums+other and bass+drums+other.
+装好的目录：
 
-Play live. `music-m serve` listens on 127.0.0.1:7383. A page sends the input track over a WebSocket and gets the accompaniment back as it is made, and it can change the prompt, part and guidance while playing. The protocol is described at the top of [serve.rs](crates/music-m-cli/src/serve.rs), and [tools/live_client.mjs](tools/live_client.mjs) is a small client.
-
-```sh
-music-m serve --quant q4
-node tools/live_client.mjs song.wav live.wav 30
+```
+music-m.exe           实时伴奏服务
+Music-M Setup.exe     安装器：解压权重、校验、建桌面快捷方式
+Music-M Live.exe      启动器：一键起服务 + 客户端
+client\live_native.exe  打包好的原生客户端（自带 Python 运行时与全部依赖）
+ui\index.html         浏览器界面
+models\Music-M.rs\    q8 / spectrostream / musiccoca 权重
+icon.ico              图标（音符 + 汉字「粘」）
 ```
 
-Measure your computer:
+## 协议
 
-```sh
-music-m bench --quant q4
-```
+- 本仓库新增的代码（原生客户端、实时调度、GPU 原语、性能改动）以 **MIT** 授权，见 [LICENSE-MIT](LICENSE-MIT)。
+- 上游代码保持 **Apache-2.0**，见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
+- 模型权重为 CC-BY-4.0（Google 的权重），随安装包一起分发，原始来源在 Hugging Face。
 
-Make the weights yourself from Google's download (one minute per format):
+---
 
-```sh
-hf download google/magenta-realtime-3 --local-dir google-mrt3
-music-m calibrate --from google-mrt3 --audio some-music.wav --out imatrix.safetensors
-music-m convert --from google-mrt3 --to model --format "q4,dep=q8,embed=q8" --name q4 --imatrix imatrix.safetensors
-music-m convert --from google-mrt3 --to model --format f16
-```
-
-### In a browser
-
-The [web page](https://gitguy268.github.io/Music-M.rs/) loads the weights from Hugging Face into the tab (1.4 GB plus 0.6 GB for text prompts, cached after the first time) and makes music on your GPU. It needs a browser with WebGPU, such as a recent Chrome, Edge or Safari. To run it from your own copy of the weights:
-
-```sh
-tools/build_web.sh
-python3 tools/serve_dev.py --model model
-```
-
-The engine is a wasm-bindgen package; [web/worker.js](web/worker.js) shows how to drive it. [webia](https://github.com/Gitguy268/webia) uses it for its Music mode: in the tab ([PR #4](https://github.com/Gitguy268/webia/pull/4)), and live from a USB stick through `webia-serve`, which downloads the release binary and passes the WebSocket through ([PR #5](https://github.com/Gitguy268/webia/pull/5)).
+# English
 
 ## Results
 
-I compared every part against Google's own code (MLX, float32) on the same inputs, saved by the scripts in [tools/](tools).
-
-| check | result |
+| Metric | Result |
 | --- | --- |
-| transformer on the CPU, float32, 80 frames | logits within 1.7e-4, sampled tokens 960 of 960 the same |
-| SpectroStream decoder, Google's float32 files | 91.7 dB SNR |
-| SpectroStream encoder | 972 of 972 codes the same |
-| whole system, 80 frames with an input track | 16 bit output within 1 step of MLX |
-| MusicCoCa text and audio style tokens, tokenizer on 17 tricky prompts | all the same |
-| GPU, f16 weights, f16 codec | 960 of 960 tokens the same teacher-forced; 80 free-running frames identical to MLX; codec 69.5 dB |
-| GPU, q8 weights | 96.9% of tokens the same teacher-forced |
-| GPU, q4 weights (`q4,dep=q8,embed=q8`) | 86.8% of tokens the same teacher-forced |
+| End-to-end time per frame (q8) | 86.9 ms → **35.6 ms** |
+| Real-time factor | 2.17× → **0.89×** |
+| Continuous live playback | 388 frames in 16 s, **0 underruns, 0 dropped frames** |
+| Prompts | all **12 presets take effect**, switching in 2.3–2.7 s |
+| STFT (480×960 DFT) | 4.407 ms (CPU) → **0.247 ms (GPU)** |
+| Encoder as a whole | 17.5 ms → **14.3 ms** |
+| Offline full-song accompaniment | 259.5 s of a cappella, 6487 frames, 39.6 ms/frame, RTF 0.99 |
+| Browser UI regression tests | **45 / 45 passing** |
 
-Teacher-forced means each format gets the reference tokens as input and I check which token it would pick, so one difference does not carry into the next frames. Free-running output always drifts from the reference once one token differs, so for q8 and q4 I also checked that the music still follows the prompt, with MusicCoCa's similarity between the audio and the prompt (higher is closer):
+## What we built
 
-| prompt (10 s, seed 7) | f16 | q8 | q4 | closest other prompt (q4) |
-| --- | --- | --- | --- | --- |
-| funky bass and drums | 0.41 | 0.39 | 0.39 | 0.06 |
-| ambient piano | 0.24 | 0.25 | 0.22 | 0.09 |
-| heavy metal guitar | 0.21 | 0.36 | 0.30 | 0.09 |
+Upstream is a Rust rewrite of Google's Magenta RealTime 3. Its author states in the README that **on Linux and Windows only unit tests were run, no music was ever made there, and the CPU codec is slower on those platforms**. This repository turns it into an application that genuinely works on Windows.
 
-Speed on a MacBook Air M4 (10 core GPU, 16 GB). Under 40 ms per frame is real time:
+**1. A complete Windows port**
 
-| weights | size | transformer | end to end, codec beside it |
-| --- | --- | --- | --- |
-| q4 | 1.4 GB | 34.0 ms | 34.9 ms, live |
-| q8 | 2.5 GB | 44 ms | not live |
-| f16 | 4.6 GB | 70 ms | not live |
-| q4 in Chromium (WebGPU and wasm) | 1.4 GB | 35 ms | about 62 ms |
+- The whole chain runs on Windows + NVIDIA (Vulkan): GPU transformer, CPU SpectroStream, MusicCoCa text encoding, the 40 ms frame loop and audio output.
+- Real-time performance went from "cannot keep up" to **steady real time**: 86.9 ms → 35.6 ms per frame end to end, RTF 2.17× → 0.89×.
 
-A 36 second live session through `music-m serve` with a 200 ms playback buffer had no late frames.
+**2. A front end you can actually use**
 
-### Tested
+- **Native client** (PySide6 + PortAudio), no browser: prompt, 12 presets, role selection, five parameter sliders, recording, status bar, indicator lights.
+- **The browser page works too**: it follows the upstream 200 ms schedule, and all 45 UI regression tests pass.
+- An open window does not slow generation down: 388 frames in 16 s, 0 underruns, 0 dropped frames.
+- Both front ends show this repository's address; one click opens the project page.
 
-| what | how |
+**3. Technical changes**
+
+| Change | What it does | Effect |
+| --- | --- | --- |
+| x86 CPU codec | Conv / ConvTranspose rewritten as implicit GEMM on `gemm`, separate thread pools for decode and encode | q8 end to end 86.9 → 35.6 ms |
+| GPU STFT | The encoder's 480×960 DFT moved to a second GPU device | 4.407 → 0.247 ms, encoder 17.5 → 14.3 ms |
+| GPU GEMM primitives | WGSL tiled / direct f32 GEMM, benchmarked on 752 real codec workloads | 11.0 ms for a whole frame in a single pass |
+| Real-time scheduling | MMCSS Pro Audio thread characteristics + high priority | the live thread is not preempted by background work |
+| Input queueing | Input frames are queued instead of overwriting the oldest one | stable queue depth, no debt |
+| Session handling | Single session + START takeover + release when idle | an old page can no longer hold the model |
+| Style encoding | MusicCoCa is loaded once per session | prompt switch in 2.3–2.7 s |
+| Jitter measurement | The `jitter` subcommand records p50 / p95 / p99 / max and 40 ms overruns | real-time judged by p99, not by the mean |
+| Output format | 16 / 24 / 48 kHz, mono / stereo on the playback side | sound card load tuned to the machine |
+
+## The interface
+
+The native client (PySide6 + PortAudio), no browser involved.
+
+<img src="docs/native-ui.png" width="820" alt="Native client: prompt applied, 0 underruns">
+
+- **START / STOP**: start and stop accompaniment. One session at a time; pressing START takes the model over.
+- **File / Microphone**: accompany a WAV file or a live microphone.
+- **ACTIVE ROLES**: AUTO, or pick DRUMS / BASS / OTHER by hand.
+- **PROMPT + 12 presets**: the style prompt. The style panel shows the 12 style tokens the server returns, so you can see it took effect.
+- **Five sliders**: accompaniment volume, style strength, audio guidance, role strength, style levels.
+- **Indicator lights**: one for input, one for accompaniment. They blink while there is sound and go dark when there is none.
+- **Save recording**: write the accompaniment to a WAV file.
+- **Status bar**: queue, time per frame, real-time factor, decode time, underruns, frames played.
+- **Repository address**: shown next to the title and at the bottom of the side panel; clicking it opens <https://github.com/superalp1985/Music-M.rs>.
+
+## Quick start
+
+**One-click install** (Windows 10/11, 64-bit, NVIDIA GPU)
+
+1. From the [Releases](https://github.com/superalp1985/Music-M.rs/releases) page, download **all 4 files into the same folder**:
+   - `Music-M-live-win64-app.zip` (server, client, interface, installer, launcher)
+   - `Music-M-weights-A.zip`, `Music-M-weights-B.zip`, `Music-M-weights-C.zip` (the q8 weights, about 3.4 GB in total)
+2. Unzip `Music-M-live-win64-app.zip`.
+3. Double-click **`Music-M Setup.exe`**: it unpacks the weights, verifies all 15 model files and creates two desktop shortcuts.
+4. Double-click **`Music-M Live.exe`** (or the `Music-M Live` shortcut on your desktop) to start.
+
+That is all. **No Python to install, no dependencies to install, no model to download separately.** The package ships no `.bat` files at all: both the installer and the launcher are standalone exes.
+
+```bat
+:: or from the command line
+set MUSIC_M_DECODE_HALF=0
+music-m.exe serve --model models\Music-M.rs --quant q8 --port 7383
+client\live_native.exe --file your_track.wav
+```
+
+**Self-test**: with the server running, drive the packaged client through a real session and write the statistics to a file:
+
+```bat
+client\live_native.exe --file your_track.wav --selftest 15 --selftest-out result.json
+```
+
+`result.json` holds frames played, underruns, dropped frames, time per frame and the number of style tokens.
+
+The client is a standalone exe built with PyInstaller (`client\live_native.exe`); PySide6, numpy, sounddevice, PortAudio and websocket-client ship with it. The source is `tools/live_native.py`; you only need Python if you want to change the client.
+
+Optional environment variables:
+
+| Variable | Effect |
 | --- | --- |
-| parity with Google's MLX code | `cargo test --release` with the golden data, on an M4 |
-| generate, serve, bench, convert, calibrate, score | run on macOS 27, Apple M4, Metal |
-| web page | Playwright Chromium with WebGPU on the M4: load, text prompt, generate, save |
-| live mode | `tools/live_client.mjs` streaming a 36 s track in real time |
-| in webia, in the tab | Playwright Chromium, model folder through `webia-serve`: 10 s from a prompt in 23 s, MusicCoCa 0.386 to the prompt; a bass part along with a track |
-| in webia, live | the v0.1.0 macOS release binary downloaded by `webia-serve`, Chromium's fake microphone: 30 s with no gaps at 35 ms per 40 ms |
+| `MUSIC_M_DECODE_HALF=0` | The decoder synthesises one channel only, leaving more real-time headroom |
+| `MUSIC_M_TRACE=1` | Print time per frame, p99 worst case, queue and dropped frames |
+| `MUSIC_M_CPU_STFT=1` | Fall back to the CPU for the encoder STFT |
 
-### Not tested
+The output format lives at the top of `tools/live_native.py`: `OUT_SR` (16000 / 24000 / 48000), `OUT_CH` (1 / 2), `OUT_N`.
+The default is 16 kHz mono 16 bit, the lightest load for the sound card; for full quality set `OUT_SR = 48000` and `OUT_CH = 2`.
 
-| what | why |
-| --- | --- |
-| Linux and Windows builds | CI builds and runs unit tests on Ubuntu, but I have not made music on either; without Accelerate the CPU codec there uses matrixmultiply and is slower |
-| NVIDIA, AMD and Intel GPUs | I only have an Apple GPU |
-| Safari and Firefox | only Chromium was driven |
-| style from audio in the browser | the page only offers text prompts |
+## Offline full-song accompaniment
 
-<details>
-<summary><h2 id="how-it-works">How it works</h2></summary>
+Give it an a cappella track and it generates the whole accompaniment:
 
-Each 40 ms frame:
+```bat
+music-m.exe generate --model models\Music-M.rs --quant q8 ^
+  --input-audio vocal.wav --role bass+drums+other ^
+  --prompt "mandopop, asian pop, emotional piano ballad, lush strings, soft rock drums, clean electric guitar, warm bass" ^
+  -o accompaniment.wav
+```
 
-1. 24 conditioning tokens are built: 12 style tokens from MusicCoCa (6 used by default), 8 SpectroStream codes of the input track (or "masked"), the part, and three guidance values that the model takes as tokens.
-2. The encoder (10 layers, width 3072, attention over the last 50 frames with sink logits) reads them. The temporal decoder (10 layers) reads the previous frame's 12 output tokens and attends to the encoder. The depth decoder (6 layers, width 1024) then picks the 12 output tokens one after another, with top-k sampling and Gumbel noise that copies numpy's random generator, so a seed gives the same music as Google's code.
-3. SpectroStream's decoder turns the 12 tokens into a spectrogram and an inverse STFT turns that into 1920 stereo samples.
+Measured: a 259.5 s a cappella track, 6487 frames, 39.6 ms/frame, RTF 0.99, output aligned to the vocal frame by frame.
 
-On the GPU the whole step is one compute pass of about a thousand small kernels written in WGSL ([kernels.rs](crates/music-m-gpu/src/kernels.rs)): matrix times vector for q4, q8 and f16, RMS and layer norm, RoPE and the key/value cache, attention, and the sampler. Only the 12 tokens are read back. The matrix kernels reach about 100 GB/s on the M4, near its memory bandwidth, which is what sets the speed. The CPU decodes frame t while the GPU makes frame t+1.
+## How it works
 
-The q4 format stores 32 weights in 16 bytes with one f16 scale. Not every part takes 4 bits equally well: the depth decoder and the token embeddings stay at 8 bits, and the 4 bit rounding is weighted by how strongly each input column is used, measured with `music-m calibrate`. That took token agreement from 63% to 87% for 5% more size. [docs/FORMAT.md](docs/FORMAT.md) describes the files and [docs/PROGRESS.md](docs/PROGRESS.md) the measurements.
+<img src="docs/pipeline.png" width="820" alt="">
 
-In the browser one worker runs the GPU, and two more decode the left and right channel, because the two halves of SpectroStream's decoder are independent.
+| Stage | What it does | Where it runs |
+| --- | --- | --- |
+| Transformer (encoder / temporal decoder / depth decoder) | Turns style, role and input audio into 12 music tokens every 40 ms | GPU (wgpu: Vulkan / DX12 / Metal / WebGPU) |
+| SpectroStream | Audio ↔ tokens | CPU, in parallel with the GPU |
+| MusicCoCa | Turns a text prompt into 12 style tokens | CPU, loaded once per session |
 
-</details>
+The frame loop runs at most a few frames ahead of the clock, and the audio output thread consumes the queue directly: no scheduling, no accumulating debt.
 
-## Licence
+## Prompts
 
-The code is Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). It is a translation of Google's Apache-2.0 [magenta-realtime](https://github.com/magenta/magenta-realtime) and [sequence-layers](https://github.com/google/sequence-layers) code.
+All 12 built-in presets take effect, and the output changes clearly with the prompt:
 
-The weights are Google's, under CC-BY-4.0 and Google's terms of use, which are on the [model card](https://huggingface.co/Lucasgitguy-co/Music-M.rs). Google claims no rights in the music you make, and you are responsible for it: don't use it to copy or infringe other people's work. This project is not made or endorsed by Google.
+| Preset | Spectral centroid | Energy above 4 kHz |
+| --- | --- | --- |
+| 04 Cinematic | 2053 Hz | 0.3% |
+| 11 Djembe and dunun | 1888 Hz | 0.4% |
+| 03 Rock | 3272 Hz | 2.7% |
+| 08 Hyper-normal | 4184 Hz | 13.7% |
+| 12 Neon monsoon | 4138 Hz | 7.1% |
+
+All 12 presets are in `PRESETS` in `tools/live_native.py`.
+
+## Layout
+
+Repository:
+
+```
+crates/music-m-core   Model and codec: transformer, SpectroStream, MusicCoCa, thread pools
+crates/music-m-gpu    GPU side: wgpu compute kernels, GEMM, STFT, engine
+crates/music-m-cli    Command line: serve / generate / jitter / bench
+crates/music-m-web    Browser build (WebAssembly)
+tools/live_native.py  Native real-time client source
+tools/live_native_test.py  Real-time self-test for the client
+web/live/             Browser interface
+package/              installer.py and launcher.py (sources of the installer and the launcher)
+docs/                 Artwork and upstream document backups
+```
+
+Installed folder:
+
+```
+music-m.exe           Live accompaniment server
+Music-M Setup.exe     Installer: unpack weights, verify, create desktop shortcuts
+Music-M Live.exe      Launcher: starts server + client
+client\live_native.exe  Packaged native client (Python runtime and all dependencies included)
+ui\index.html         Browser interface
+models\Music-M.rs\    q8 / spectrostream / musiccoca weights
+icon.ico              Icon (a music note and the character 粘)
+```
+
+## Licences
+
+- The code added in this repository (native client, real-time scheduling, GPU primitives, performance work) is **MIT**, see [LICENSE-MIT](LICENSE-MIT).
+- Upstream code stays **Apache-2.0**, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+- Model weights are CC-BY-4.0 (Google's weights). They ship with the installer; the original source is on Hugging Face.

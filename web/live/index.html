@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music-M.rs — live</title>
+<style>
+  :root{
+    --bg:#0a0a0b; --stage:#111112; --line:#26262a; --ink:#f2f1ee; --mut:#8b8a86;
+    --acc:#ef5f21; --in:#a371f7; --out:#3ddc84;
+    --panel:#f2f0ec; --pInk:#1b1a18; --pMut:#6f6c66; --pLine:#d9d5cd;
+    color-scheme: dark;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--ink);overflow:hidden;
+    font:13px/1.45 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  .mono{font-family:"SF Mono",Menlo,Consolas,"Cascadia Mono",monospace;font-variant-numeric:tabular-nums}
+  #app{height:100vh;display:grid;grid-template-rows:52px 1fr 34px;grid-template-columns:1fr 344px}
+  #top{grid-column:1/2;display:flex;align-items:center;gap:10px;padding:0 14px;
+    border-bottom:1px solid var(--line);background:#0d0d0e}
+  #side{grid-column:2/3;grid-row:1/3;background:var(--panel);color:var(--pInk);
+    border-left:1px solid #000;display:flex;flex-direction:column;min-height:0}
+  #stage{grid-column:1/2;grid-row:2/3;position:relative;overflow:hidden;background:var(--stage)}
+  #status{grid-column:1/3;display:flex;align-items:center;gap:26px;padding:0 16px;
+    border-top:1px solid var(--line);background:#0d0d0e;font-size:11px;color:var(--mut);overflow:hidden}
+  button{font:inherit;color:inherit;background:#1b1b1e;border:1px solid var(--line);
+    border-radius:7px;padding:6px 11px;cursor:pointer;transition:.12s}
+  button:hover{background:#232327}
+  button:disabled{opacity:.4;cursor:default}
+  .pillbtn{display:flex;align-items:center;gap:7px;border-radius:999px;padding:7px 16px;
+    font-weight:700;letter-spacing:.06em;font-size:11.5px;border:0;background:var(--acc);color:#fff}
+  .pillbtn.stop{background:#2a2a2e;color:#ff8a5c;border:1px solid #3a2a22}
+  .iconbtn{width:30px;height:30px;padding:0;display:grid;place-items:center;border-radius:7px}
+  .grow{flex:1}
+
+  #scope{position:absolute;inset:0}
+  #scope canvas{width:100%;height:100%;display:block}
+  #lanes{position:absolute;top:24px;left:42px;right:14px;bottom:12px;
+    display:grid;grid-template-rows:1fr 1fr 1.15fr;gap:2px}
+  .lane{position:relative}
+  .lane .tag{position:absolute;left:-34px;top:50%;transform:translateY(-50%);
+    font-size:9.5px;letter-spacing:.14em;writing-mode:vertical-rl;color:#4e4d4a}
+  .lane canvas{width:100%;height:100%;display:block}
+  #dropHint{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:30px}
+  #dropHint .box{color:var(--mut);font-size:13px}
+  #dropHint b{display:block;color:var(--ink);font-size:15px;font-weight:600;margin-bottom:6px}
+  #dropHint .btns{margin-top:14px;display:flex;gap:8px;justify-content:center}
+  #dropHint.over{outline:2px dashed var(--acc);outline-offset:-16px;border-radius:10px}
+  #dropHint.hide{display:none}
+
+  .p-head{padding:13px 14px 9px;border-bottom:1px solid var(--pLine)}
+  .p-cap{font-size:10px;letter-spacing:.12em;color:var(--pMut);text-transform:uppercase}
+  .p-now{display:flex;align-items:center;gap:8px;margin-top:3px}
+  .p-now b{font-size:15px;font-weight:650;flex:1}
+  .p-now button{background:#e6e3dc;border:1px solid var(--pLine);color:var(--pInk);
+    border-radius:6px;padding:4px 8px;font-size:11px}
+  .p-body{padding:9px 14px;overflow:auto;min-height:0;flex:1}
+  #prompt{width:100%;background:#e9e6df;border:1px solid var(--pLine);border-radius:7px;
+    padding:9px 10px;color:var(--pInk);font:inherit}
+  .plist{margin-top:12px;border-top:1px solid var(--pLine)}
+  .prow{display:flex;align-items:center;gap:9px;padding:7px 4px;border-bottom:1px solid #e4e0d8;
+    cursor:pointer;font-size:12.5px}
+  .prow:hover{background:#eae7e0}
+  .prow.on{background:#f7d9c6}
+  .prow .n{width:18px;color:#a09c94;font-size:11px}
+  .prow .name{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .prow.on .name{color:#8a3410;font-weight:600}
+  .prow .act{color:#a09c94;font-size:11px}
+  .roles{padding:11px 14px 13px;border-top:1px solid var(--pLine);background:#eae7e0}
+  .roles .cap{font-size:10px;letter-spacing:.12em;color:var(--pMut);
+    text-transform:uppercase;margin-bottom:7px}
+  .roles .row{display:flex;gap:6px}
+  .roles button{flex:1;background:#f4f1ea;border:1px solid var(--pLine);color:#4a4842;
+    font-size:11px;letter-spacing:.06em;padding:7px 4px;border-radius:6px}
+  .roles button.on{background:#1b1a18;color:#fff;border-color:#1b1a18}
+  .roles button.auto.on{background:var(--acc);border-color:var(--acc);color:#fff}
+
+  #gear{position:fixed;right:344px;top:52px;bottom:34px;width:290px;background:#131316;
+    border-left:1px solid var(--line);padding:16px;display:none;overflow:auto;z-index:20}
+  #gear.on{display:block}
+  #gear label{display:block;font-size:11px;color:var(--mut);margin-bottom:12px}
+  #gear input[type=range]{width:100%;accent-color:var(--acc)}
+  #gear input[type=text],#gear select{width:100%;margin-top:4px;background:#1b1b1e;
+    border:1px solid var(--line);border-radius:6px;padding:6px 8px;color:var(--ink);font:inherit}
+  #gear .val{float:right;color:var(--ink)}
+
+  .st{display:flex;flex-direction:column;line-height:1.25;min-width:0}
+  .st .k{font-size:9px;letter-spacing:.13em;color:#5c5b57}
+  .st .v{font-size:11px;color:#c9c7c2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #embedNote{position:fixed;left:50%;top:62px;transform:translateX(-50%);z-index:30;
+    display:none;align-items:center;gap:10px;background:#2a1a12;border:1px solid #5a3418;
+    color:#ffb98a;border-radius:9px;padding:8px 12px;font-size:12px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+  #embedNote.on{display:flex}
+  #embedNote button{background:var(--acc);border:0;color:#fff;border-radius:6px;
+    padding:5px 10px;font-size:11.5px;font-weight:600}
+
+  #volWrap{display:flex;align-items:center;gap:6px;padding:0 4px}
+  #volWrap .spk{font-size:12px;opacity:.7}
+  #volWrap input[type=range]{width:74px;accent-color:#ef5f21}
+  #volWrap .val{font-size:10.5px;color:#8b8a86;min-width:34px;text-align:right}
+
+  #langPick{position:fixed;inset:0;background:rgba(8,8,9,.86);display:grid;place-items:center;z-index:60}
+  #langPick.hide{display:none}
+  #langPick .box{background:#131316;border:1px solid var(--line);border-radius:12px;
+    padding:22px 26px;width:min(340px,92vw);text-align:center}
+  #langPick h2{margin:0 0 4px;font-size:15px}
+  #langPick p{color:var(--mut);font-size:12px;margin:0 0 16px}
+  #langPick .row{display:flex;gap:10px}
+  #langPick button{flex:1;padding:11px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <button id="btnRun" class="pillbtn stop"><span id="runIcon">●</span><span id="runText">START</span></button>
+    <button class="iconbtn" id="btnRec" title="record" style="color:#ef5f21">◉</button>
+    <button class="iconbtn" id="btnSave" title="save wav" disabled>⤓</button>
+    <span id="clock" class="mono" style="color:#b9b7b2;font-size:12px">0:00</span>
+    <a id="repo" href="https://github.com/superalp1985/Music-M.rs" target="_blank" rel="noopener"
+       title="https://github.com/superalp1985/Music-M.rs"
+       style="color:#ef5f21;font-size:11px;text-decoration:none;white-space:nowrap;flex:none">github.com/superalp1985/Music-M.rs</a>
+    <div class="grow"></div>
+    <div id="volWrap" title="accompaniment volume">
+      <span class="spk">🔊</span>
+      <input type="range" id="vol" min="0" max="200" step="5" value="100">
+      <span class="val mono" id="vVol">100%</span>
+    </div>
+    <button class="iconbtn" id="btnLoop" title="loop input">↻</button>
+    <button class="iconbtn" id="btnGear" title="settings">⚙</button>
+    <span id="build" class="mono" style="font-size:10px;color:#4e4d4a"></span>
+    <span id="net" class="mono" style="font-size:11px;color:#6f6e6a">offline</span>
+  </div>
+
+  <div id="stage">
+    <div id="scope"><canvas id="cv"></canvas></div>
+    <div id="lanes">
+      <div class="lane"><div class="tag">IN</div><canvas id="cvIn"></canvas></div>
+      <div class="lane"><div class="tag">OUT</div><canvas id="cvOut"></canvas></div>
+    </div>
+    <div id="dropHint">
+      <div class="box">
+        <b data-i18n="drop.title">拖入音频，或点击选择</b>
+        <span data-i18n="drop.sub">干声 / 单件乐器 / 短循环 · 也可以用麦克风</span>
+        <div class="btns">
+          <button id="btnPick" class="pillbtn" style="background:#2a2a2e;color:#fff">选择文件</button>
+          <button id="btnMicStart" style="background:#1b1b1e">用麦克风</button>
+        </div>
+      </div>
+    </div>
+    <input type="file" id="file" accept="audio/*" hidden>
+  </div>
+
+  <div id="side">
+    <div class="p-head">
+      <div class="p-cap" data-i18n="p.current">CURRENT PROMPT · PRESET</div>
+      <div class="p-now"><b id="pName">Plucked Upright</b>
+        <button id="pEdit" title="edit">✎</button><button id="pClear" title="clear">✕</button></div>
+    </div>
+    <div class="p-body">
+      <input id="prompt" value="plucked upright bass, warm electric piano" spellcheck="false">
+      <div class="plist" id="plist"></div>
+    </div>
+    <div class="roles">
+      <div class="cap" data-i18n="p.roles">ACTIVE ROLES</div>
+      <div class="row">
+        <button class="auto" id="r_auto" data-i18n="role.auto">AUTO</button>
+        <button id="r_drums" data-i18n="role.drums">DRUMS</button>
+        <button id="r_bass" data-i18n="role.bass">BASS</button>
+        <button id="r_other" data-i18n="role.other">OTHER</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="status">
+    <div class="st"><span class="k">MODEL</span><span class="v" id="stModel">—</span></div>
+    <div class="st"><span class="k">INPUT</span><span class="v" id="stIn">—</span></div>
+    <div class="st"><span class="k">CHANNEL</span><span class="v" id="stCh">—</span></div>
+    <div class="st"><span class="k">OUTPUT</span><span class="v" id="stOut">System output</span></div>
+    <div class="grow"></div>
+    <div class="st" style="min-width:66px"><span class="k" data-i18n="st.depth">缓冲</span><span class="v mono" id="stDepth">—</span></div>
+    <div class="st" style="min-width:74px"><span class="k" data-i18n="st.frame">每帧</span><span class="v mono" id="stMs">—</span></div>
+    <div class="st" style="min-width:60px"><span class="k" data-i18n="st.rtf">实时比</span><span class="v mono" id="stRtf">—</span></div>
+    <div class="st" style="min-width:52px"><span class="k" data-i18n="st.late">迟到</span><span class="v mono" id="stLate">—</span></div>
+  </div>
+</div>
+
+<div id="gear">
+  <div style="display:flex;align-items:center;margin-bottom:12px">
+    <span style="font-size:10px;letter-spacing:.12em;color:var(--mut)">SETTINGS</span>
+    <span style="flex:1"></span>
+    <button id="gearClose" style="background:#1b1b1e;border:1px solid var(--line);
+      border-radius:6px;color:var(--mut);padding:3px 9px;font-size:12px">✕</button>
+  </div>
+  <label data-i18n="g.styleg"> <span class="val" id="vStyle">1.4</span>
+    <input type="range" id="cfgStyle" min="-1" max="4" step="0.2" value="1.4"></label>
+  <label data-i18n="g.audiog"> <span class="val" id="vAudio">0.6</span>
+    <input type="range" id="cfgAudio" min="0" max="2" step="0.1" value="0.6"></label>
+  <label data-i18n="g.roleg"> <span class="val" id="vRole">3.6</span>
+    <input type="range" id="cfgRole" min="-1" max="4" step="0.2" value="3.6"></label>
+  <label data-i18n="g.levels"> <span class="val" id="vLev">12</span>
+    <input type="range" id="cfgLev" min="0" max="12" step="1" value="12"></label>
+  <label data-i18n="g.off"> <span class="val" id="vOff">0</span>
+    <input type="range" id="off" min="-400" max="400" step="10" value="0"></label>
+  <label data-i18n="g.lang">
+    <select id="lang"><option value="zh">中文</option><option value="en">English</option></select></label>
+  <label data-i18n="g.addr">
+    <input type="text" id="addr" spellcheck="false"></label>
+</div>
+
+<div id="embedNote">
+  <span id="embedText">麦克风在预览窗里会被浏览器拒绝，请在新标签页打开。</span>
+  <button id="embedOpen">在新标签页打开</button>
+</div>
+
+<div id="langPick" class="hide">
+  <div class="box">
+    <h2>Language / 语言</h2>
+    <p>Choose once; change it later under the gear.</p>
+    <div class="row"><button data-pick="zh">中文</button><button data-pick="en">English</button></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const I18N = {
+  zh:{
+    "drop.title":"拖入音频，或点击选择","drop.sub":"干声 / 单件乐器 / 短循环 · 也可以用麦克风",
+    "p.current":"CURRENT PROMPT · PRESET","p.roles":"ACTIVE ROLES",
+    "role.auto":"AUTO","role.drums":"鼓","role.bass":"贝斯","role.other":"其他",
+    "st.depth":"缓冲","st.saved":"已保存到","st.frame":"每帧","st.rtf":"实时比","st.late":"迟到",
+    "g.styleg":"风格强度","g.audiog":"跟随输入","g.roleg":"声部强度","g.levels":"风格层数",
+    "g.vol":"输出音量","g.off":"对齐补偿 (ms)","g.offHint":"模型天生前瞻 320ms，这里补的是你声卡的往返。听着慢半拍就往负方向拖。","g.lang":"语言",
+    "g.addr":"服务地址",
+    "net.offline":"offline","net.idle":"空闲（点开始会自动连接）","net.ready":"ready","net.err":"失败",
+    "embed.note":"麦克风在预览窗里会被浏览器拒绝（iframe 没有权限）。点右边按钮在新标签页打开，就能正常授权。",
+    "net.busy":"模型被占用","net.wait":"等待连接",
+    "net.kicked":"模型被另一个窗口接管了",
+    "net.busyHint":"另一个窗口正在使用模型（一次只能跑一个会话）。关掉那个窗口，这里会自动连上。",
+    "mic.denied":"权限被拒绝：在地址栏左侧的图标里允许麦克风，然后刷新。",
+    "mic.none":"没有找到麦克风设备。","mic.busy":"麦克风被其它程序占用。"
+  },
+  en:{
+    "drop.title":"Drop audio here, or click to choose","drop.sub":"a dry stem, one instrument, or a short loop — a microphone works too",
+    "p.current":"CURRENT PROMPT · PRESET","p.roles":"ACTIVE ROLES",
+    "role.auto":"AUTO","role.drums":"DRUMS","role.bass":"BASS","role.other":"OTHER",
+    "st.depth":"buffer","st.saved":"saved to","st.frame":"per frame","st.rtf":"RTF","st.late":"late",
+    "g.styleg":"Style guidance","g.audiog":"Follow input","g.roleg":"Part guidance","g.levels":"Style levels",
+    "g.vol":"Volume","g.off":"Alignment (ms)","g.offHint":"The model looks 320 ms ahead by design; this trims your own round trip.","g.lang":"Language",
+    "g.addr":"Server address",
+    "net.offline":"offline","net.idle":"idle (Start connects)","net.ready":"ready","net.err":"failed",
+    "embed.note":"The preview pane runs this page in an iframe without microphone permission, so the browser refuses. Open it in its own tab and the prompt appears.",
+    "net.busy":"model busy","net.wait":"waiting",
+    "net.kicked":"another window took the model over",
+    "net.busyHint":"Another window is using the model — only one session can run. Close it and this page reconnects by itself.",
+    "mic.denied":"Permission denied: allow the microphone from the icon in the address bar, then reload.",
+    "mic.none":"No microphone found.","mic.busy":"The microphone is busy in another app."
+  }
+};
+let lang = localStorage.getItem("mrt3.lang") || "";
+const $ = id => document.getElementById(id);
+const t = (k,v) => { let s=(I18N[lang]&&I18N[lang][k])||I18N.zh[k]||k;
+  if(v) for(const [a,b] of Object.entries(v)) s=s.replace("{"+a+"}",b); return s; };
+
+/* ---------------------------------------------------------------- presets */
+const PRESETS = [
+  // 01-05 是我按常见用法补的；06-12 沿用 HelloA2A 里的原名字。
+  { id:1,  zh:"慵懒嘻哈",   en:"Lo-fi Hip Hop", p:"lo-fi hip hop, dusty boom bap drums, warm rhodes" },
+  { id:2,  zh:"新灵魂乐",   en:"Neo Soul",      p:"neo soul, warm rhodes chords, laid back drums" },
+  { id:3,  zh:"摇滚",       en:"Rock",          p:"distorted power chords, driving rock drums, picked bass" },
+  { id:4,  zh:"电影感",     en:"Cinematic",     p:"cinematic strings, sparse piano, soft timpani" },
+  { id:5,  zh:"波萨诺瓦",   en:"Bossa Nova",    p:"bossa nova guitar, soft shaker, upright bass" },
+  { id:6,  zh:"共鸣吹奏",   en:"Resonant Blow", p:"resonant breathy flute, airy" },
+  { id:7,  zh:"Randy Day Chillhop", en:"Randy Day Chillhop", p:"chillhop beat, dusty drums, mellow keys" },
+  { id:8,  zh:"超常态",     en:"Hypernormal",   p:"hyperpop, bright supersaw, punchy 808" },
+  { id:9,  zh:"民谣原声吉他", en:"Folky Acoustic Guitar", p:"folky acoustic guitar, soft brushes" },
+  { id:10, zh:"拨弦立贝",   en:"Plucked Upright", p:"plucked upright bass, warm electric piano" },
+  { id:11, zh:"金贝鼓与敦敦鼓", en:"Djembe 6 Dunun", p:"djembe and dunun ensemble, hand percussion" },
+  { id:12, zh:"霓虹季风",   en:"Neon Monsoon",  p:"neon synthwave, gated drums, wide pads" }
+];
+const stored = +(localStorage.getItem("mrt3.preset") || 0);
+let active = PRESETS.some(p => p.id === stored) ? stored : 10;
+const presetName = id => { const p=PRESETS.find(x=>x.id===id); return p ? (lang==="en"?p.en:p.zh) : "—"; };
+function renderPresets(){
+  $("plist").innerHTML = PRESETS.map(p=>`<div class="prow${p.id===active?" on":""}" data-id="${p.id}">
+    <span class="n">${String(p.id).padStart(2,"0")}</span>
+    <span class="name">${lang==="en"?p.en:p.zh}</span>
+    <span class="act">⌕</span><span class="act">↻</span></div>`).join("");
+  $("plist").querySelectorAll(".prow").forEach(r=>r.onclick=()=>pick(+r.dataset.id));
+  $("pName").textContent = presetName(active);
+}
+function pick(id){
+  active=id; const p=PRESETS.find(x=>x.id===id);
+  $("prompt").value=p.p; localStorage.setItem("mrt3.preset", id);
+  renderPresets(); send();
+}
+
+/* ---------------------------------------------------------------- roles */
+const roleSel = { auto:true, drums:false, bass:false, other:false };
+function roleString(){
+  if (roleSel.auto) return "masked";
+  const on = ["bass","drums","other"].filter(k=>roleSel[k]);
+  return on.length ? on.join("+") : "masked";
+}
+function renderRoles(){ for (const k of ["auto","drums","bass","other"]) $("r_"+k).classList.toggle("on", roleSel[k]); }
+for (const k of ["auto","drums","bass","other"]) {
+  $("r_"+k).onclick = () => {
+    if (k==="auto"){ roleSel.auto=true; roleSel.drums=roleSel.bass=roleSel.other=false; }
+    else { roleSel.auto=false; roleSel[k]=!roleSel[k];
+      if (!roleSel.drums && !roleSel.bass && !roleSel.other) roleSel.auto=true; }
+    renderRoles(); send();
+  };
+}
+
+/* ---------------------------------------------------------------- state */
+const LOOKAHEAD=320;   // 模型 8 帧因果偏移
+const SR=48000, N=1920, LANE_SEC=12, LANE=Math.round(LANE_SEC*SR);
+const S = { ws:null, ready:false, playing:false, buf:null, timer:null, sent:0, total:1,
+  ctx:null, t0:0, acT0:0, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
+  mic:null, node:null, master:null, source:"file", t0wall:0, pendingStart:false,
+  // 波形用固定长度环形缓冲：splice 每帧要搬上百万个元素，会把主线程塞满，
+  // 音频调度跟着断掉——这就是断续的来源之一。
+  inRing:new Float32Array(LANE*2), inPos:0, inFill:0,
+  outRing:new Float32Array(LANE*2), outPos:0, outFill:0 };
+const addr = () => ($("addr").value.trim() || `ws://${location.host}`).replace(/\/$/,"");
+const cfg = () => ({ type:"config", role:roleString(), seed:42,
+  prompt:[$("prompt").value.trim()||"warm pads"],
+  settings:{ cfg_musiccoca:+$("cfgStyle").value, cfg_audio:+$("cfgAudio").value,
+             cfg_role:+$("cfgRole").value, style_levels:+$("cfgLev").value } });
+function send(){ if (S.ready && S.ws && S.ws.readyState===1) S.ws.send(JSON.stringify(cfg())); }
+
+/* ---------------------------------------------------------------- socket */
+// 连不上多半不是网络问题，而是另一个窗口正占着模型（服务一次只跑一个会话）。
+// 问一下 /v1/status 把原因写清楚，并自动重试。
+let retry = null;
+async function explainOffline(){
+  clearTimeout(retry);
+  let busy = null;
+  try { const r = await fetch("/v1/status"); if (r.ok) busy = (await r.json()).busy; } catch {}
+  if (busy) {
+    $("net").textContent = t("net.busy"); $("net").style.color = "#e8b44a";
+    showEmbedNote(t("net.busyHint"));
+  } else {
+    $("net").textContent = t("net.offline"); $("net").style.color = "#6f6e6a";
+  }
+  // Only a page that is waiting for / running a take may keep grabbing the one
+  // engine session. An idle tab retrying every 2.5 s connects and then holds
+  // the model forever, so every other window gets a 409 and START looks dead.
+  // A page still waiting for its own Start may ask for a takeover; a page that
+  // was merely playing and lost the socket just waits for the model to free up.
+  if (S.pendingStart || S.playing) retry = setTimeout(() => connect(!!S.pendingStart), 2500);
+}
+// Ask the server what it is doing without taking the model: an idle tab must
+// not hold the only session, but it must not claim "offline" either.
+async function showStatus(){
+  try{
+    const r = await fetch("/v1/status");
+    if (!r.ok) throw new Error("status");
+    const busy = (await r.json()).busy;
+    $("net").textContent = busy ? t("net.busy") : t("net.idle");
+    $("net").style.color = busy ? "#e8b44a" : "#6f6e6a";
+  }catch{
+    $("net").textContent = t("net.offline"); $("net").style.color = "#6f6e6a";
+  }
+}
+function connect(takeover){
+  if (S.ws){ try{S.ws.close();}catch{} S.ws=null; }
+  S.ready=false; $("net").textContent=t("net.idle"); $("net").style.color="#6f6e6a";
+  // Only a player who pressed Start may bump the running session out; a tab
+  // that reconnects by itself must not, or two windows would keep kicking
+  // each other.
+  let ws; try{ ws=new WebSocket(addr()+"/v1/music/live"+(takeover?"?takeover=1":"")); }
+  catch(e){ $("net").textContent=t("net.err"); return; }
+  ws.binaryType="arraybuffer"; S.ws=ws;
+  ws.onopen = () => ws.send(JSON.stringify(cfg()));
+  ws.onmessage = ev => {
+    clearTimeout(retry);
+    if (typeof ev.data==="string"){
+      const m=JSON.parse(ev.data);
+      if (m.type==="ready"){ S.ready=true; $("net").textContent=t("net.ready");
+        $("net").style.color="#3ddc84"; $("btnRun").disabled=false;
+        $("stModel").textContent=m.model||"music-m";
+        if (S.pendingStart){ S.pendingStart=false; doStart(); } }
+      else if (m.type==="stats") stats(m);
+      else if (m.type==="error"){ console.warn(m.message);
+        if (/took over/.test(m.message||"")) { $("net").textContent=t("net.kicked"); $("net").style.color="#e8b44a"; } }
+      return;
+    }
+    onAudio(new Float32Array(ev.data));
+  };
+  ws.onerror = () => {};
+  ws.onclose = () => { S.ready = false; if (S.playing) stop();
+    $("btnRun").disabled = false; explainOffline(); };
+}
+
+/* ---------------------------------------------------------------- audio */
+const ctx = () => (S.ctx ||= new (window.AudioContext||window.webkitAudioContext)({sampleRate:SR, latencyHint:"interactive"}));
+// 主音量用 GainNode：已排期的帧也会立刻跟着变，不必等下一帧。
+function master(ac){
+  if (!S.master) {
+    S.master = ac.createGain();
+    S.master.gain.value = (+$("vol").value) / 100;
+    S.master.connect(ac.destination);
+  }
+  return S.master;
+}
+const BUFFER_MS = 200;   // 照抄 tools/live_client.mjs 的 BUFFER_MS
+function onAudio(f){
+  const i = S.frames++;
+  const ac = ctx();
+  // 第 i 帧在 t0 + BUFFER_MS + 40·i 那一刻响（官方客户端就是这么算的）。
+  // acT0 是 t0 在 AudioContext 时钟上的对应值，两者在同一行代码里取的。
+  const at = S.acT0 + (BUFFER_MS + 40*i + S.off) / 1000;
+  const lateBy = (ac.currentTime - at) * 1000;
+  if (lateBy > 0) {
+    S.late++;
+    if (lateBy > S.worst) S.worst = lateBy;
+  }
+  S.depthMs = (at - ac.currentTime) * 1000;
+  if (S.recOn) S.rec.push(f);
+  const nowMs = performance.now();
+  if (!S.lastDom || nowMs - S.lastDom > 100) {
+    S.lastDom = nowMs;
+    $("stDepth").textContent = Math.round(S.depthMs) + " ms";
+    $("stDepth").style.color = S.depthMs < 20 ? "#ef5f21" : (S.depthMs < 80 ? "#e8b44a" : "#3ddc84");
+  }
+  pushRing("outRing","outPos","outFill",f);
+  // 输出只放模型生成的伴奏，绝不混入任何输入。
+  // 输入混进输出必然是延迟过的，叠在一起就是回声，现场演奏会直接乱掉。
+  const buf = ac.createBuffer(2, N, SR);
+  const L = buf.getChannelData(0), R = buf.getChannelData(1);
+  for (let k=0;k<N;k++){ L[k]=f[2*k]; R[k]=f[2*k+1]; }
+  const src = ac.createBufferSource(); src.buffer = buf; src.connect(master(ac));
+  src.start(Math.max(at, ac.currentTime));
+}
+function pushRing(ringKey, posKey, fillKey, f){
+  const ring=S[ringKey]; let pos=S[posKey];
+  const cap=ring.length, add=N*2;
+  for (let k=0;k<N;k++){
+    ring[pos]=f[2*k]; pos=(pos+1)%cap;
+    ring[pos]=f[2*k+1]; pos=(pos+1)%cap;
+  }
+  S[posKey]=pos;
+  S[fillKey]=Math.min(cap, S[fillKey]+add);
+}
+
+/* ---------------------------------------------------------------- input */
+async function loadFile(file){
+  const c=new (window.AudioContext||window.webkitAudioContext)();
+  const dec=await c.decodeAudioData(await file.arrayBuffer());
+  const off=new OfflineAudioContext(2, Math.ceil(dec.duration*SR), SR);
+  const s=off.createBufferSource(); s.buffer=dec; s.connect(off.destination); s.start();
+  S.buf=await off.startRendering(); await c.close();
+  S.source="file"; S.total=Math.max(1, Math.floor(S.buf.length/N));
+  $("dropHint").classList.add("hide");
+  $("stIn").textContent=file.name;
+  $("stCh").textContent=S.buf.numberOfChannels>1?"Stereo":"Mono";
+  $("btnRun").disabled=false;
+}
+async function useMic(){
+  try{
+    S.mic=await navigator.mediaDevices.getUserMedia({audio:{channelCount:2,
+      echoCancellation:false, noiseSuppression:false, autoGainControl:false}});
+    S.source="mic";
+    const tr=S.mic.getAudioTracks()[0];
+    $("stIn").textContent=tr.label||"microphone"; $("stCh").textContent="Stereo";
+    $("dropHint").classList.add("hide");
+    $("btnRun").disabled = false;
+    if (!S.ready) { $("net").textContent = t("net.idle"); $("net").style.color = "#6f6e6a"; }
+  }catch(e){
+    console.warn("microphone:", e);
+    const msg = micErrorText(e);
+    $("net").textContent = msg.length > 28 ? t("net.err") : msg;
+    $("net").style.color = "#ef5f21";
+    showEmbedNote(msg);
+    if (!EMBEDDED) log(micErrorText(e) + "  ·  " + await micPermission());
+  }
+}
+
+/* ---------------------------------------------------------------- transport */
+// 点开始时才占用模型：连不上就先连，连上后自动继续。
+// 这样空闲的页面不会攥着那个唯一的会话不放。
+function start(){
+  if (!S.ready) {
+    S.pendingStart = true;
+    $("net").textContent = t("net.wait"); $("net").style.color = "#e8b44a";
+    connect(true); return;
+  }
+  doStart();
+}
+function doStart(){
+  if (S.source==="file" ? !S.buf : !S.mic) { S.pendingStart = false; return; }
+  ctx().resume();
+  S.rec=[]; S.frames=0; S.late=0; S.worst=0; S.sent=0;
+  S.inFill=0; S.inPos=0; S.outFill=0; S.outPos=0;
+  S.recOn=true; S.playing=true;
+  S.off = +$("off").value;
+  // 关键：播放时间必须用 AudioContext 的时钟（从 0 起算的秒），
+  // 不能用 performance.now()（页面运行毫秒）。两者基准不同，混用会
+  // 把每帧排到几十秒之后，然后一次性全部触发——就是那个吓人的卡顿。
+  // 官方：t0 = performance.now()。acT0 是同一瞬间的 AudioContext 时间，
+  // 用它把「t0 + BUFFER_MS + 40i」换算成能交给 src.start() 的时刻。
+  const ac = ctx();
+  S.t0 = performance.now();
+  S.acT0 = ac.currentTime;
+  S.t0wall=Date.now();
+  $("btnRun").className="pillbtn stop"; $("runText").textContent="STOP"; $("runIcon").textContent="■";
+  $("btnSave").disabled=true;
+  S.ws.send(JSON.stringify({type:"start"}));
+  S.source==="file" ? streamFile() : streamMic();
+}
+function stop(){
+  S.playing=false; clearInterval(S.timer); S.timer=null;
+  if (S.node){ try{S.node.src.disconnect();S.node.proc.disconnect();}catch{} S.node=null; }
+  if (S.ws && S.ws.readyState===1) S.ws.send(JSON.stringify({type:"stop"}));
+  $("btnRun").className="pillbtn"; $("runText").textContent="START"; $("runIcon").textContent="●";
+  $("btnSave").disabled = S.rec.length===0;
+  // 松开模型，别的窗口就能用；下次点开始会重新连。
+  setTimeout(() => { try { S.ws && S.ws.close(); } catch {} S.ready = false;
+    $("btnRun").disabled = false;
+    $("net").textContent = t("net.idle"); $("net").style.color = "#6f6e6a"; }, 80);
+}
+addEventListener("pagehide", () => { try { S.ws && S.ws.close(); } catch {} });
+// A tab left running in the background keeps generating frames and holds the
+// model, so any second window gets a 409. Release it as soon as it is hidden.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && S.playing) stop();
+});
+function streamFile(){
+  const L=S.buf.getChannelData(0);
+  const R=S.buf.numberOfChannels>1?S.buf.getChannelData(1):L;
+  const total=S.total;
+  S.timer=setInterval(()=>{
+    if(!S.playing) return;
+    // 照抄官方：按 t0 算应发帧数，把欠的全部补上。不跳帧——丢掉输入
+    // 等于给模型一段残缺的演奏，输出必然散掉。
+    const due=Math.floor((performance.now()-S.t0)/40)+1;
+    while(S.sent<due){
+      const o=(S.sent % total)*N;
+      const f=new Float32Array(N*2);
+      for(let k=0;k<N;k++){ f[2*k]=L[o+k]; f[2*k+1]=R[o+k]; }
+      S.ws.send(f.buffer); pushRing("inRing","inPos","inFill",f); S.sent++;
+    }
+  },10);
+}
+function streamMic(){
+  const c=ctx(), src=c.createMediaStreamSource(S.mic);
+  const proc=c.createScriptProcessor(1024,2,2); let acc=[];
+  proc.onaudioprocess=e=>{
+    if(!S.playing) return;
+    const l=e.inputBuffer.getChannelData(0), r=e.inputBuffer.getChannelData(1);
+    for(let i=0;i<l.length;i++) acc.push(l[i],r[i]);
+    while(acc.length>=N*2){
+      const f=new Float32Array(acc.slice(0,N*2)); acc=acc.slice(N*2);
+      S.ws.send(f.buffer); pushRing("inRing","inPos","inFill",f);
+    }
+  };
+  // 麦克风只取样，不能接到 destination：那是一条从喇叭到话筒的回路，
+  // 会啸叫，还白烧一半 CPU。用零增益节点把它留在图中即可。
+  const mute=c.createGain(); mute.gain.value=0;
+  src.connect(proc); proc.connect(mute); mute.connect(c.destination);
+  S.node={src,proc,mute};
+}
+function stats(m){
+  const ms=m.ms_per_frame||0, rtf=ms/40;
+  $("stMs").textContent=ms.toFixed(1)+" ms";
+  $("stRtf").textContent=rtf.toFixed(2)+"×";
+  $("stLate").textContent=S.late;
+  $("stLate").style.color = S.late===0?"#3ddc84":(S.late<20?"#e8b44a":"#ef5f21");
+  $("stMs").style.color = ms<32?"#3ddc84":(ms<40?"#e8b44a":"#ef5f21");
+}
+
+/* ---------------------------------------------------------------- draw */
+// 画布和模型抢同一块显卡，DPR 封到 1、重绘 8fps 就够看包络了。
+const dpr = () => 1;
+// getBoundingClientRect 会强制同步布局；尺寸只在窗口变化时变，缓存起来。
+let layoutEpoch=0, fitEpoch=-1;
+addEventListener("resize", ()=>{ layoutEpoch++; gridKey=""; });
+function fit(cv){
+  if (fitEpoch===layoutEpoch && cv._w && cv._h) return;
+  const r=cv.getBoundingClientRect(), d=dpr();
+  const w=Math.max(2,Math.round(r.width*d)), h=Math.max(2,Math.round(r.height*d));
+  if (cv.width!==w || cv.height!==h){ cv.width=w; cv.height=h; }
+  cv._w=w; cv._h=h;
+  if (cv.id==="cv") fitEpoch=layoutEpoch;   // 主画布先 fit，其余复用同一轮
+}
+let gridKey="";
+function drawGrid(force){
+  const cv=$("cv"); fit(cv);
+  const key=cv.width+"x"+cv.height;
+  if (!force && key===gridKey) return;   // 网格不变，重画是白费 GPU
+  gridKey=key;
+  const c=cv.getContext("2d"), w=cv.width, h=cv.height, d=dpr();
+  c.clearRect(0,0,w,h);
+  c.strokeStyle="rgba(255,255,255,.05)"; c.lineWidth=1;
+  const step=w/(LANE_SEC/2);
+  for(let i=0;i<=LANE_SEC/2;i++){
+    const x=Math.round(i*step)+.5;
+    c.beginPath(); c.moveTo(x,0); c.lineTo(x,h); c.stroke();
+  }
+  c.fillStyle="rgba(255,255,255,.26)"; c.font=`${10*d}px ui-monospace,monospace`;
+  for(let i=0;i<=LANE_SEC/2;i++){
+    const x=Math.round(i*step)+4;
+    c.fillText("0:"+String((i*2)%60).padStart(2,"0"), x, 12*d);
+  }
+}
+const COLS=260, PROBE=40;   // 每列最多看 40 个采样，够画包络了
+function drawLane(cv, ringKey, posKey, fillKey, colour, filled){
+  fit(cv);
+  const c=cv.getContext("2d"), w=cv.width, h=cv.height;
+  c.clearRect(0,0,w,h);
+  const ring=S[ringKey], fill=S[fillKey], cap=ring.length;
+  if (!fill) return;
+  const cols=Math.min(w, COLS);
+  const startPos=(S[posKey]-fill+cap)%cap;
+  const perCol=fill/cols;
+  const stride=Math.max(2, Math.floor(perCol/PROBE)*2);
+  c.fillStyle=colour; c.globalAlpha=filled?1:.5;
+  for(let x=0;x<cols;x++){
+    const a=Math.floor(x*perCol), len=Math.max(2,Math.floor(perCol));
+    let peak=0;
+    for(let i=a;i<a+len;i+=stride){
+      let v=ring[(startPos+i)%cap];
+      if(v<0) v=-v;
+      if(v>peak) peak=v;
+    }
+    const bh=Math.max(1, Math.min(1,peak)*h*0.92);
+    c.fillRect(x*(w/cols), (h-bh)/2, Math.max(1,w/cols-0.5), bh);
+  }
+  c.globalAlpha=1;
+  c.fillStyle="rgba(255,255,255,.22)"; c.fillRect(w-1,0,1,h);
+}
+let lastDraw=0;
+function frame(now){
+  requestAnimationFrame(frame);
+  // 20fps 足够看包络；60fps 重绘会和音频抢主线程。
+  if (now-lastDraw < 125) return;
+  lastDraw=now;
+  drawGrid(false);
+  drawLane($("cvIn"), "inRing","inPos","inFill", "#a371f7", false);
+  drawLane($("cvOut"),"outRing","outPos","outFill","#3ddc84", true);
+  if (S.playing){
+    const s=Math.floor((Date.now()-S.t0wall)/1000);
+    $("clock").textContent=Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
+  }
+}
+
+/* ---------------------------------------------------------------- wav */
+function wavBlob(chunks){
+  const n=chunks.length*N, buf=new ArrayBuffer(44+n*4), v=new DataView(buf);
+  const s=(o,x)=>{for(let i=0;i<x.length;i++)v.setUint8(o+i,x.charCodeAt(i));};
+  s(0,"RIFF"); v.setUint32(4,36+n*4,true); s(8,"WAVE"); s(12,"fmt ");
+  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,2,true);
+  v.setUint32(24,SR,true); v.setUint32(28,SR*4,true); v.setUint16(32,4,true);
+  v.setUint16(34,16,true); s(36,"data"); v.setUint32(40,n*4,true);
+  let o=44;
+  for(const c of chunks) for(let k=0;k<N*2;k++){
+    const x=Math.max(-1,Math.min(1,c[k]));
+    v.setInt16(o, x<0?x*0x8000:x*0x7fff, true); o+=2;
+  }
+  return new Blob([buf],{type:"audio/wav"});
+}
+
+/* ---------------------------------------------------------------- wiring */
+$("btnRun").onclick = () => S.playing ? stop() : start();
+$("btnSave").onclick = async () => {
+  if (!S.rec.length) return;
+  const blob = wavBlob(S.rec);
+  // 先交给服务端落盘（iframe 里下载会被拦，这条路一定通），
+  // 服务端没起或失败再退回浏览器下载。
+  try {
+    const r = await fetch("/v1/record", { method: "POST", body: blob });
+    const j = await r.json();
+    if (j.path) { $("status").textContent = t("st.saved") + " " + j.path; return; }
+  } catch {}
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
+  a.download=`music-m-${new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")}.wav`;
+  a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+};
+$("btnRec").onclick = () => { S.recOn=!S.recOn; $("btnRec").style.color=S.recOn?"#ef5f21":"#8b8a86"; };
+$("btnGear").onclick = e => { e.stopPropagation(); $("gear").classList.toggle("on"); };
+$("gearClose").onclick = () => $("gear").classList.remove("on");
+// 点面板外面就收起来，不用再找一次齿轮
+document.addEventListener("click", e => {
+  const g = $("gear");
+  if (!g.classList.contains("on")) return;
+  if (g.contains(e.target) || e.target.closest("#btnGear")) return;
+  g.classList.remove("on");
+});
+$("btnLoop").classList.add("on");
+$("btnLoop").style.color = "#3ddc84";
+$("btnLoop").onclick = () => { $("btnLoop").classList.toggle("on");
+  $("btnLoop").style.color = $("btnLoop").classList.contains("on") ? "#3ddc84" : "#8b8a86"; };
+$("btnPick").onclick = () => $("file").click();
+$("file").onchange = e => e.target.files[0] && loadFile(e.target.files[0]);
+$("btnMicStart").onclick = useMic;
+$("pEdit").onclick = () => $("prompt").focus();
+$("pClear").onclick = () => { $("prompt").value=""; send(); };
+$("prompt").onchange = send;
+for (const [id,out] of [["cfgStyle","vStyle"],["cfgAudio","vAudio"],["cfgRole","vRole"],
+                        ["cfgLev","vLev"],["off","vOff"]]) {
+  $(id).oninput = e => { $(out).textContent = e.target.value; };
+  $(id).onchange = () => { $(out).textContent = $(id).value; send(); };
+}
+$("lang").onchange = e => { lang=e.target.value; localStorage.setItem("mrt3.lang",lang); applyLang(); };
+{
+  const v = +(localStorage.getItem("mrt3.vol") || 100);
+  $("vol").value = v; $("vVol").textContent = v + "%";
+  if (S.master) S.master.gain.value = v / 100;
+}
+$("vol").oninput = e => {
+  const v = +e.target.value;
+  $("vVol").textContent = v + "%";
+  localStorage.setItem("mrt3.vol", v);
+  if (S.master) S.master.gain.value = v / 100;
+};
+$("addr").value = localStorage.getItem("mrt3.addr") || `ws://${location.host}`;
+$("addr").onchange = e => { localStorage.setItem("mrt3.addr",e.target.value); connect(false); };
+$("stage").ondragover = e => { e.preventDefault(); $("dropHint").classList.add("over"); };
+$("stage").ondragleave = () => $("dropHint").classList.remove("over");
+$("stage").ondrop = e => { e.preventDefault(); $("dropHint").classList.remove("over");
+  const f=e.dataTransfer.files[0]; if(f) loadFile(f); };
+$("stage").onclick = e => { if (e.target.id==="stage"||e.target.id==="cv") $("file").click(); };
+
+// 预览窗通常是 iframe，没有 allow="microphone" 时 getUserMedia 直接抛
+// NotAllowedError，连询问框都不会出现。顶层标签页则正常。
+const EMBEDDED = (() => { try { return window.self !== window.top; } catch { return true; } })();
+function showEmbedNote(text){
+  $("embedText").textContent = text;
+  $("embedNote").classList.add("on");
+}
+if (EMBEDDED) {
+  showEmbedNote(t("embed.note"));
+  $("embedOpen").onclick = () => window.open(location.href, "_blank", "noopener");
+}
+async function micPermission(){
+  try { const p = await navigator.permissions.query({ name: "microphone" }); return p.state; }
+  catch { return "unknown"; }
+}
+function micErrorText(err){
+  const name = err && err.name || "";
+  if (EMBEDDED) return t("embed.note");
+  if (name === "NotAllowedError" || name === "SecurityError")
+    return t("mic.denied");
+  if (name === "NotFoundError" || name === "DevicesNotFoundError")
+    return t("mic.none");
+  if (name === "NotReadableError") return t("mic.busy");
+  return "mic: " + (name || err.message);
+}
+
+addEventListener("keydown", e => {
+  if (e.code==="Space" && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)){
+    e.preventDefault(); S.playing ? stop() : start();
+  }
+});
+
+function applyLang(){
+  document.documentElement.lang = lang==="zh"?"zh-CN":"en";
+  // 只替换文本节点。有子元素时用 textContent 会连 <input>/<select> 一起抹掉，
+  // 之前设置面板的滑块“消失”就是这个原因。
+  document.querySelectorAll("[data-i18n]").forEach(e => {
+    const text = t(e.dataset.i18n);
+    if (!e.children.length) { e.textContent = text; return; }
+    const node = Array.prototype.find.call(e.childNodes, n => n.nodeType === 3 && n.nodeValue.trim());
+    if (node) node.nodeValue = text + " ";
+  });
+  $("lang").value = lang; renderPresets();
+}
+if(!lang) $("langPick").classList.remove("hide");
+document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
+  lang=b.dataset.pick; localStorage.setItem("mrt3.lang",lang);
+  $("langPick").classList.add("hide"); applyLang(); showStatus();
+});
+const BUILD = "2026-12-12·38";
+$("build").textContent = BUILD;
+renderPresets(); renderRoles();
+if (lang) { applyLang(); }
+showStatus();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
