@@ -191,7 +191,7 @@
   <label data-i18n="g.vol"> <span class="val" id="vVol">50</span>
     <input type="range" id="vol" min="0" max="100" value="50"></label>
   <label data-i18n="g.buf"> <span class="val" id="vBuf">180</span>
-    <input type="range" id="buf" min="60" max="400" step="20" value="180" disabled></label>
+    <input type="range" id="buf" min="80" max="400" step="20" value="120" disabled></label>
   <label style="display:flex;gap:7px;align-items:center;color:var(--ink);margin-top:-6px">
     <input type="checkbox" id="chkAutoBuf" checked>
     <span data-i18n="g.bufAuto">自动（按掉帧情况自己调，记住结果）</span></label>
@@ -310,7 +310,7 @@ for (const k of ["auto","drums","bass","other"]) {
 /* ---------------------------------------------------------------- state */
 const SR=48000, N=1920, LANE_SEC=12, LANE=Math.round(LANE_SEC*SR);
 const S = { ws:null, ready:false, playing:false, buf:null, timer:null, sent:0, total:1,
-  ctx:null, t0:0, lead:180, leadShift:0, underruns:0, autoBuf:true, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
+  ctx:null, t0:0, lead:120, leadShift:0, calm:0, acT0:0, underruns:0, autoBuf:true, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
   mic:null, node:null, source:"file", lastIn:null, t0wall:0, pendingStart:false,
   // 波形用固定长度环形缓冲：splice 每帧要搬上百万个元素，会把主线程塞满，
   // 音频调度跟着断掉——这就是断续的来源之一。
@@ -370,18 +370,33 @@ const ctx = () => (S.ctx ||= new (window.AudioContext||window.webkitAudioContext
 function onAudio(f){
   const i=S.frames++;
   const ac = ctx();
-  // 队列式排期：接着上一帧的结束点往后放，而不是按帧号硬算时间。
-  // 硬算的问题是，服务端只要持续慢于实时，落后就会累积成几秒，永远追不回。
+  // 抖动缓冲：队列见底就重建一整份余量，余量过多就拉回来。
+  // 之前只在「落后 300ms 以上」才重建，结果是塌到零之后一直卡在零，
+  // 之后每一帧都没有任何余量，来一点抖动就断——这才是断续的来源。
   const lead = (S.lead + S.off + S.leadShift) / 1000;
-  if (!S.nextAt || S.nextAt < ac.currentTime - 0.3) S.nextAt = ac.currentTime + lead;
-  const starved = S.nextAt <= ac.currentTime + 0.002;
-  const at = Math.max(S.nextAt, ac.currentTime);
+  let starved = false;
+  if (!S.nextAt) {
+    S.nextAt = ac.currentTime + lead;
+  } else if (S.nextAt <= ac.currentTime) {
+    starved = true;                          // 队列真的空了，算一次欠载
+    S.nextAt = ac.currentTime + lead;        // 重建余量
+  } else if (S.nextAt > ac.currentTime + lead + 0.06) {
+    S.nextAt = ac.currentTime + lead;        // 积压太多，拉回来，别让延迟越滚越大
+  }
+  const at = S.nextAt;
   S.nextAt = at + 0.04;
-  const slack = (S.nextAt - ac.currentTime - 0.04) * 1000;
+  const slack = (at - ac.currentTime) * 1000;
+  // 一段时间没再欠载，就把临时抬高的余量收回去，避免一次偶发把延迟永久顶高。
+  if (++S.calm > 300 && S.leadShift > 0) {
+    S.calm = 0; S.leadShift = Math.max(0, S.leadShift - 20);
+  }
+  if (starved) S.calm = 0;
   S.depthMs = slack;
   const lateBy = starved ? 1 : -slack;
   if (lateBy>0){
-    S.late++; S.underruns++; if(lateBy>S.worst) S.worst=lateBy;
+    S.late++; if(lateBy>S.worst) S.worst=lateBy;
+    // 冷启动（着色器编译、首帧）的欠载不参与自适应，否则一开就把缓冲顶高。
+    if (performance.now() - S.t0 > 2000) S.underruns++;
     // 自动模式：真的迟到了就把余量抬一档，抬完立刻对后续帧生效。
     if (S.autoBuf && S.lead + S.leadShift < 400) {
       S.leadShift += 40;
@@ -389,8 +404,13 @@ function onAudio(f){
     }
   }
   if (S.recOn) S.rec.push(f);
-  $("stDepth").textContent = Math.round(slack) + " ms";
-  $("stDepth").style.color = slack < 20 ? "#ef5f21" : (slack < 80 ? "#e8b44a" : "#3ddc84");
+  // 每帧写六处 DOM 会触发样式重算；10Hz 更新人眼看不出差别。
+  const nowMs = performance.now();
+  if (!S.lastDom || nowMs - S.lastDom > 100) {
+    S.lastDom = nowMs;
+    $("stDepth").textContent = Math.round(slack) + " ms";
+    $("stDepth").style.color = slack < 40 ? "#ef5f21" : (slack < 100 ? "#e8b44a" : "#3ddc84");
+  }
   pushRing("outRing","outPos","outFill",f);
   const c=ctx(), b=c.createBuffer(2,N,SR);
   const L=b.getChannelData(0), R=b.getChannelData(1), g=+$("vol").value/100;
@@ -473,6 +493,8 @@ function doStart(){
   // 把每帧排到几十秒之后，然后一次性全部触发——就是那个吓人的卡顿。
   const ac = ctx();
   S.nextAt = ac.currentTime + (S.lead + S.off) / 1000;
+  S.t0 = performance.now();     // 仅用于冷启动判定
+  S.acT0 = ac.currentTime;      // 输入节拍基准：和输出排期同一个时钟
   S.t0wall=Date.now();
   $("btnRun").className="pillbtn stop"; $("runText").textContent="STOP"; $("runIcon").textContent="■";
   $("btnSave").disabled=true;
@@ -487,7 +509,7 @@ function stop(){
   $("btnSave").disabled = S.rec.length===0;
   // 自动模式：这一轮没掉帧就把记住的值降一档，下次更跟手。
   if (S.autoBuf) {
-    if (S.underruns === 0 && S.frames > 300) S.lead = Math.max(80, S.lead - 20);
+    if (S.underruns === 0 && S.frames > 600) S.lead = Math.max(80, S.lead - 20);
     else if (S.underruns > 0) S.lead = Math.min(400, S.lead + S.leadShift);
     localStorage.setItem("mrt3.buf", S.lead);
     $("vBuf").textContent = S.lead;
@@ -504,7 +526,9 @@ function streamFile(){
   const total=S.total;
   S.timer=setInterval(()=>{
     if(!S.playing) return;
-    const due=Math.floor((performance.now()-S.t0)/40)+1;
+    // 用音频时钟算应发帧数：输出排期用的也是它，同源才不会慢慢漂开。
+    const due=Math.floor((ctx().currentTime - S.acT0)/0.04)+1;
+    if (due - S.sent > 2) { S.acT0 += (due - S.sent - 1) * 0.04; S.sent = due - 1; }
     while(S.sent<due){
       const o=(S.sent % total)*N;
       const f=new Float32Array(N*2);
@@ -542,13 +566,23 @@ function stats(m){
 
 /* ---------------------------------------------------------------- draw */
 const dpr = () => Math.min(2, window.devicePixelRatio||1);
+// getBoundingClientRect 会强制同步布局；尺寸只在窗口变化时变，缓存起来。
+let layoutEpoch=0, fitEpoch=-1;
+addEventListener("resize", ()=>{ layoutEpoch++; gridKey=""; });
 function fit(cv){
+  if (fitEpoch===layoutEpoch && cv._w && cv._h) return;
   const r=cv.getBoundingClientRect(), d=dpr();
   const w=Math.max(2,Math.round(r.width*d)), h=Math.max(2,Math.round(r.height*d));
   if (cv.width!==w || cv.height!==h){ cv.width=w; cv.height=h; }
+  cv._w=w; cv._h=h;
+  if (cv.id==="cv") fitEpoch=layoutEpoch;   // 主画布先 fit，其余复用同一轮
 }
-function drawGrid(){
+let gridKey="";
+function drawGrid(force){
   const cv=$("cv"); fit(cv);
+  const key=cv.width+"x"+cv.height;
+  if (!force && key===gridKey) return;   // 网格不变，重画是白费 GPU
+  gridKey=key;
   const c=cv.getContext("2d"), w=cv.width, h=cv.height, d=dpr();
   c.clearRect(0,0,w,h);
   c.strokeStyle="rgba(255,255,255,.05)"; c.lineWidth=1;
@@ -595,7 +629,7 @@ function frame(now){
   // 20fps 足够看包络；60fps 重绘会和音频抢主线程。
   if (now-lastDraw < 50) return;
   lastDraw=now;
-  drawGrid();
+  drawGrid(false);
   drawLane($("cvIn"), "inRing","inPos","inFill", "#a371f7", false);
   drawLane($("cvOut"),"outRing","outPos","outFill","#3ddc84", true);
   if (S.playing){
@@ -653,7 +687,7 @@ for (const [id,out] of [["cfgStyle","vStyle"],["cfgAudio","vAudio"],["cfgRole","
 }
 $("lang").onchange = e => { lang=e.target.value; localStorage.setItem("mrt3.lang",lang); applyLang(); };
 {
-  const saved = +(localStorage.getItem("mrt3.buf") || 180);
+  const saved = Math.max(80, +(localStorage.getItem("mrt3.buf") || 120));
   S.lead = saved; $("vBuf").textContent = saved; $("buf").value = saved;
   const auto = localStorage.getItem("mrt3.autoBuf") !== "0";
   $("chkAutoBuf").checked = auto; $("buf").disabled = auto; S.autoBuf = auto;
@@ -721,7 +755,7 @@ document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   lang=b.dataset.pick; localStorage.setItem("mrt3.lang",lang);
   $("langPick").classList.add("hide"); applyLang();
 });
-const BUILD = "2026-12-12·19";
+const BUILD = "2026-12-12·27";
 $("build").textContent = BUILD;
 renderPresets(); renderRoles();
 if (lang) { applyLang(); }
