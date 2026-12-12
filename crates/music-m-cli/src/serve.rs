@@ -238,6 +238,38 @@ fn handle(
     let upgrade = header(&head, "upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
     if !upgrade {
         let mut s = stream;
+        if path == "/v1/record" && head.starts_with("POST") {
+            let want: usize = header(&head, "content-length")
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0);
+            let mut body = vec![0u8; want];
+            let mut got = 0usize;
+            while got < want {
+                match s.read(&mut body[got..]) {
+                    Ok(0) => break,
+                    Ok(n) => got += n,
+                    Err(_) => break,
+                }
+            }
+            body.truncate(got);
+            let dir = std::env::var("MUSIC_M_REC").unwrap_or_else(|_| ".".to_string());
+            std::fs::create_dir_all(&dir).ok();
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let out = std::path::Path::new(&dir).join(format!("rec-{stamp}.wav"));
+            if got == 0 {
+                return reply(s, "400 Bad Request", r#"{"error":"empty body"}"#);
+            }
+            std::fs::write(&out, &body)?;
+            println!("recording saved: {} ({} bytes)", out.display(), got);
+            return reply(
+                s,
+                "200 OK",
+                &json!({"path": out.display().to_string(), "bytes": got}).to_string(),
+            );
+        }
         let mut sink = [0u8; 8192];
         let _ = s.read(&mut sink);
         if serve_ui(&mut s, &path)? {
@@ -355,8 +387,12 @@ fn live(
     let mut start = Instant::now();
     let mut made = 0usize;
     let mut sent = 0usize;
-    let mut latest_input: Option<Vec<i32>> = None;
+    // 输入按顺序排队，每生成一帧消费一帧。以前只留最后一帧，
+    // 一次到多帧时中间的就被覆盖掉了——模型听到的演奏是有洞的。
+    let mut input_q: std::collections::VecDeque<Vec<i32>> = std::collections::VecDeque::new();
     let mut gpu_ms = 0.0f64;
+    let mut in_recv = 0usize;
+    let mut in_used = 0usize;
     let mut seed = 42u64;
     let mut skipping = false;
     eng.reset(seed);
@@ -422,7 +458,9 @@ fn live(
                             enc_tx.send(None).ok();
                             skipping = true;
                             while codes_rx.try_recv().is_ok() {}
-                            latest_input = None;
+                            input_q.clear();
+                            in_recv = 0;
+                            in_used = 0;
                             playing = true;
                             start = Instant::now();
                             made = 0;
@@ -460,14 +498,23 @@ fn live(
             }
         }
         while let Ok(c) = codes_rx.try_recv() {
-            latest_input = Some(c);
+            in_recv += 1;
+            input_q.push_back(c);
+            // 队列太长说明积压了，丢掉最旧的（这是真的落后，不是正常路径）。
+            while input_q.len() > 8 {
+                input_q.pop_front();
+            }
         }
         // 3. Make the next frame when the clock allows.
         let lead = lead();
         let due = (start.elapsed().as_secs_f64() / 0.04) as usize + lead;
         if playing && made < due {
             let t = Instant::now();
-            let input = latest_input.as_ref().map(|c| &c[..IN_RVQ]);
+            let input = input_q.pop_front();
+            if input.is_some() {
+                in_used += 1;
+            }
+            let input = input.as_deref().map(|c| &c[..IN_RVQ]);
             let tokens = pollster::block_on(eng.step(input))?;
             gpu_ms += t.elapsed().as_secs_f64() * 1000.0;
             dec.push(tokens);
@@ -487,7 +534,9 @@ fn live(
             if sent.is_multiple_of(25) {
                 send_json(
                     ws,
-                    json!({"type":"stats","frame":sent,"ms_per_frame":gpu_ms / made.max(1) as f64,"behind":made < due.saturating_sub(lead)}),
+                    json!({"type":"stats","frame":sent,"ms_per_frame":gpu_ms / made.max(1) as f64,
+                          "behind":made < due.saturating_sub(lead),
+                          "in_recv":in_recv,"in_used":in_used}),
                 )?;
             }
         }
