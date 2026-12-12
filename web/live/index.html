@@ -189,8 +189,11 @@
     <input type="range" id="cfgLev" min="0" max="12" step="1" value="12"></label>
   <label data-i18n="g.vol"> <span class="val" id="vVol">50</span>
     <input type="range" id="vol" min="0" max="100" value="50"></label>
-  <label data-i18n="g.buf"> <span class="val" id="vBuf">150</span>
-    <input type="range" id="buf" min="60" max="400" step="20" value="150"></label>
+  <label data-i18n="g.buf"> <span class="val" id="vBuf">180</span>
+    <input type="range" id="buf" min="60" max="400" step="20" value="180" disabled></label>
+  <label style="display:flex;gap:7px;align-items:center;color:var(--ink);margin-top:-6px">
+    <input type="checkbox" id="chkAutoBuf" checked>
+    <span data-i18n="g.bufAuto">自动（按掉帧情况自己调，记住结果）</span></label>
   <label data-i18n="g.off"> <span class="val" id="vOff">0</span>
     <input type="range" id="off" min="-400" max="400" step="10" value="0"></label>
   <label data-i18n="g.lang">
@@ -223,7 +226,7 @@ const I18N = {
     "role.auto":"AUTO","role.drums":"鼓","role.bass":"贝斯","role.other":"其他",
     "st.frame":"每帧","st.rtf":"实时比","st.late":"迟到",
     "g.styleg":"风格强度","g.audiog":"跟随输入","g.roleg":"声部强度","g.levels":"风格层数",
-    "g.vol":"输出音量","g.buf":"播放缓冲","g.off":"对齐补偿 (ms)","g.offHint":"模型天生前瞻 320ms，这里补的是你声卡的往返。听着慢半拍就往负方向拖。","g.lang":"语言",
+    "g.vol":"输出音量","g.buf":"播放缓冲","g.bufAuto":"自动（按掉帧情况自己调，记住结果）","g.off":"对齐补偿 (ms)","g.offHint":"模型天生前瞻 320ms，这里补的是你声卡的往返。听着慢半拍就往负方向拖。","g.lang":"语言",
     "g.addr":"服务地址","g.mix":"混入原声",
     "net.offline":"offline","net.idle":"空闲（点开始会自动连接）","net.ready":"ready","net.err":"失败",
     "embed.note":"麦克风在预览窗里会被浏览器拒绝（iframe 没有权限）。点右边按钮在新标签页打开，就能正常授权。",
@@ -238,7 +241,7 @@ const I18N = {
     "role.auto":"AUTO","role.drums":"DRUMS","role.bass":"BASS","role.other":"OTHER",
     "st.frame":"per frame","st.rtf":"RTF","st.late":"late",
     "g.styleg":"Style guidance","g.audiog":"Follow input","g.roleg":"Part guidance","g.levels":"Style levels",
-    "g.vol":"Volume","g.buf":"Playback buffer","g.off":"Alignment (ms)","g.offHint":"The model looks 320 ms ahead by design; this trims your own round trip.","g.lang":"Language",
+    "g.vol":"Volume","g.buf":"Playback buffer","g.bufAuto":"Auto (adapts to dropouts, remembers)","g.off":"Alignment (ms)","g.offHint":"The model looks 320 ms ahead by design; this trims your own round trip.","g.lang":"Language",
     "g.addr":"Server address","g.mix":"Mix in input",
     "net.offline":"offline","net.idle":"idle (Start connects)","net.ready":"ready","net.err":"failed",
     "embed.note":"The preview pane runs this page in an iframe without microphone permission, so the browser refuses. Open it in its own tab and the prompt appears.",
@@ -306,7 +309,7 @@ for (const k of ["auto","drums","bass","other"]) {
 /* ---------------------------------------------------------------- state */
 const SR=48000, N=1920, LANE_SEC=12, LANE=Math.round(LANE_SEC*SR);
 const S = { ws:null, ready:false, playing:false, buf:null, timer:null, sent:0, total:1,
-  ctx:null, t0:0, lead:150, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
+  ctx:null, t0:0, lead:180, leadShift:0, underruns:0, autoBuf:true, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
   mic:null, node:null, source:"file", lastIn:null, t0wall:0, pendingStart:false,
   // 波形用固定长度环形缓冲：splice 每帧要搬上百万个元素，会把主线程塞满，
   // 音频调度跟着断掉——这就是断续的来源之一。
@@ -365,8 +368,15 @@ function connect(){
 const ctx = () => (S.ctx ||= new (window.AudioContext||window.webkitAudioContext)({sampleRate:SR, latencyHint:"interactive"}));
 function onAudio(f){
   const i=S.frames++;
-  const lateBy = performance.now() - (S.t0 + S.lead + S.off + 40*i);
-  if (lateBy>0){ S.late++; if(lateBy>S.worst) S.worst=lateBy; }
+  const lateBy = performance.now() - (S.t0 + S.lead + S.off + S.leadShift + 40*i);
+  if (lateBy>0){
+    S.late++; S.underruns++; if(lateBy>S.worst) S.worst=lateBy;
+    // 自动模式：真的迟到了就把余量抬一档，抬完立刻对后续帧生效。
+    if (S.autoBuf && S.lead + S.leadShift < 400) {
+      S.leadShift += 40;
+      $("vBuf").textContent = S.lead + S.leadShift;
+    }
+  }
   if (S.recOn) S.rec.push(f);
   pushRing("outRing","outPos","outFill",f);
   const c=ctx(), b=c.createBuffer(2,N,SR);
@@ -377,7 +387,7 @@ function onAudio(f){
     R[k]=f[2*k+1]*g + (mix?S.lastIn[2*k+1]:0);
   }
   const src=c.createBufferSource(); src.buffer=b; src.connect(c.destination);
-  src.start(Math.max(c.currentTime, S.t0/1000 + (S.lead+S.off)/1000 + 0.04*i));
+  src.start(Math.max(c.currentTime, S.t0/1000 + (S.lead+S.off+S.leadShift)/1000 + 0.04*i));
 }
 function pushRing(ringKey, posKey, fillKey, f){
   const ring=S[ringKey]; let pos=S[posKey];
@@ -440,7 +450,11 @@ function doStart(){
   S.rec=[]; S.frames=0; S.late=0; S.worst=0; S.sent=0;
   S.inFill=0; S.inPos=0; S.outFill=0; S.outPos=0;
   S.recOn=true; S.playing=true;
-  S.lead=+$("buf").value; S.off=+$("off").value;
+  S.autoBuf = $("chkAutoBuf").checked;
+  S.lead = S.autoBuf ? S.lead : +$("buf").value;
+  S.leadShift = 0; S.underruns = 0;
+  S.off = +$("off").value;
+  $("vBuf").textContent = S.lead;
   S.t0=performance.now(); S.t0wall=Date.now();
   $("btnRun").className="pillbtn stop"; $("runText").textContent="STOP"; $("runIcon").textContent="■";
   $("btnSave").disabled=true;
@@ -453,6 +467,13 @@ function stop(){
   if (S.ws && S.ws.readyState===1) S.ws.send(JSON.stringify({type:"stop"}));
   $("btnRun").className="pillbtn"; $("runText").textContent="START"; $("runIcon").textContent="●";
   $("btnSave").disabled = S.rec.length===0;
+  // 自动模式：这一轮没掉帧就把记住的值降一档，下次更跟手。
+  if (S.autoBuf) {
+    if (S.underruns === 0 && S.frames > 300) S.lead = Math.max(80, S.lead - 20);
+    else if (S.underruns > 0) S.lead = Math.min(400, S.lead + S.leadShift);
+    localStorage.setItem("mrt3.buf", S.lead);
+    $("vBuf").textContent = S.lead;
+  }
   // 松开模型，别的窗口就能用；下次点开始会重新连。
   setTimeout(() => { try { S.ws && S.ws.close(); } catch {} S.ready = false;
     $("btnRun").disabled = false;
@@ -613,6 +634,18 @@ for (const [id,out] of [["cfgStyle","vStyle"],["cfgAudio","vAudio"],["cfgRole","
   $(id).onchange = () => { $(out).textContent = $(id).value; send(); };
 }
 $("lang").onchange = e => { lang=e.target.value; localStorage.setItem("mrt3.lang",lang); applyLang(); };
+{
+  const saved = +(localStorage.getItem("mrt3.buf") || 180);
+  S.lead = saved; $("vBuf").textContent = saved; $("buf").value = saved;
+  const auto = localStorage.getItem("mrt3.autoBuf") !== "0";
+  $("chkAutoBuf").checked = auto; $("buf").disabled = auto; S.autoBuf = auto;
+}
+$("chkAutoBuf").onchange = e => {
+  S.autoBuf = e.target.checked;
+  $("buf").disabled = S.autoBuf;
+  localStorage.setItem("mrt3.autoBuf", S.autoBuf ? "1" : "0");
+  if (!S.autoBuf) S.lead = +$("buf").value;
+};
 $("addr").value = localStorage.getItem("mrt3.addr") || `ws://${location.host}`;
 $("addr").onchange = e => { localStorage.setItem("mrt3.addr",e.target.value); connect(); };
 $("stage").ondragover = e => { e.preventDefault(); $("dropHint").classList.add("over"); };
@@ -670,7 +703,7 @@ document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   lang=b.dataset.pick; localStorage.setItem("mrt3.lang",lang);
   $("langPick").classList.add("hide"); applyLang();
 });
-const BUILD = "2026-12-12·16";
+const BUILD = "2026-12-12·17";
 $("build").textContent = BUILD;
 renderPresets(); renderRoles();
 if (lang) { applyLang(); }
