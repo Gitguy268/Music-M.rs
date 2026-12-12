@@ -81,18 +81,15 @@ await sleep(200);
 check("点中文后弹窗关闭", await evalJs(`document.getElementById("langPick").classList.contains("hide")`));
 check("界面文案切成中文", await evalJs(`document.documentElement.lang === "zh-CN"`));
 
-/* ---------- 2. 服务握手 ---------- */
-let ready = false;
-for (let i = 0; i < 40; i++) {
-  ready = await evalJs(`typeof S !== "undefined" && S.ready`);
-  if (ready) break;
-  await sleep(300);
-}
-check("与服务建立连接", ready, await evalJs(`document.getElementById("net").textContent`));
-check("连上后 START 可用", await evalJs(`!document.getElementById("btnRun").disabled`));
+/* ---------- 2. 服务状态（空闲页面不占模型，所以不自动连接） ---------- */
+await sleep(900);
+const net0 = await evalJs(`document.getElementById("net").textContent`);
+check("服务在线时初始状态不说 offline", !/offline/.test(net0), net0);
+check("START 可用（点它才连接）", await evalJs(`!document.getElementById("btnRun").disabled`));
 
 /* ---------- 3. 预设列表 ---------- */
-check("预设列表渲染 7 条", await evalJs(`document.querySelectorAll(".prow").length`) === 7);
+check("预设列表全部渲染", (await evalJs(`document.querySelectorAll(".prow").length`)) === (await evalJs(`PRESETS.length`)),
+  await evalJs(`document.querySelectorAll(".prow").length`));
 const before = await evalJs(`document.getElementById("prompt").value`);
 await evalJs(`document.querySelector('.prow[data-id="9"]').click()`);
 await sleep(200);
@@ -134,14 +131,7 @@ await evalJs(`document.getElementById("btnGear").click()`);
 await sleep(120);
 check("再点关闭设置", !(await evalJs(`document.getElementById("gear").classList.contains("on")`)));
 
-/* ---------- 7. 摄像头 ---------- */
-await evalJs(`document.getElementById("btnGear").click()`);
-await evalJs(`(() => { const c = document.getElementById("chkCam");
-  c.checked = true; c.dispatchEvent(new Event("change")); })()`);
-await sleep(1200);
-check("勾选后摄像头画布出现",
-  (await evalJs(`getComputedStyle(document.getElementById("camWrap")).display`)) !== "none");
-check("video 拿到媒体流", await evalJs(`!!document.getElementById("cam").srcObject`));
+/* ---------- 7. 摄像头（已随功能一起删除，这里不再测） ---------- */
 
 /* ---------- 8. 麦克风 ---------- */
 await evalJs(`document.getElementById("btnMicStart").click()`);
@@ -184,7 +174,7 @@ await sleep(3000);
 const playState = await evalJs(`({ playing: S.playing, frames: S.frames,
   ms: document.getElementById("stMs").textContent, rtf: document.getElementById("stRtf").textContent,
   clock: document.getElementById("clock").textContent,
-  inLen: S.inHist.length, outLen: S.outHist.length })`);
+  inLen: S.inFill, outLen: S.outFill })`);
 check("START 后进入播放态", playState.playing, JSON.stringify({ ...playState, inLen: undefined, outLen: undefined }));
 check("收到音频帧", playState.frames > 20, "frames=" + playState.frames);
 check("每帧耗时已更新", playState.ms.includes("ms"), playState.ms);
