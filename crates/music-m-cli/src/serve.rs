@@ -13,10 +13,11 @@
 //! Frames are made at most `LEAD` frames ahead of the clock, so the delay from the
 //! input track to the music stays near `LEAD` x 40 ms plus the encoder's 50 ms.
 
-use crate::generate::{DecodeThread, style_tokens};
+use crate::generate::{DecodeThread, style_tokens_with};
 use anyhow::{Context, Result};
 use music_m_core::config::{self, IN_RVQ, MASKED, STYLE_RVQ, Settings};
 use music_m_core::encoder::{Encoder, STFT_HOP, STFT_N};
+use music_m_core::musiccoca::MusicCoca;
 use music_m_core::store::Store;
 use music_m_gpu::{Engine, Gpu, GpuStft};
 use serde_json::{Value, json};
@@ -66,6 +67,12 @@ pub fn run(model: PathBuf, quant: String, host: String, port: u16) -> Result<()>
         "serve listens on this computer only (127.0.0.1)"
     );
     let mut eng = pollster::block_on(Engine::open(&model.join(&quant), 42))?;
+    // No window means Windows treats this process as background work and
+    // throttles it whenever a foreground window is busy. Raise it before the
+    // first frame is due, not after the first stutter.
+    if crate::rt::boost_process() {
+        println!("process priority: high");
+    }
     // 先跑几步把管线热起来。第一步要编译着色器，实测要 2.5 秒；如果等到
     // 会话开始才做，那 2.5 秒的输入会被白白吃掉，之后的排期全部错位。
     {
@@ -347,6 +354,9 @@ fn spawn_encoder(codec: PathBuf) -> (mpsc::Sender<Option<Vec<f32>>>, mpsc::Recei
         let Ok(mut enc) = Encoder::load(&s, "", IN_RVQ) else {
             return;
         };
+        // The encoder thread has a 40 ms deadline too; without MMCSS it gets
+        // throttled behind whatever window is in the foreground.
+        crate::rt::pro_audio_thread();
         // The STFT is a 480x960 DFT with no state: the heaviest, cleanest part
         // of the encoder to keep off the CPU. It gets a device of its own so
         // it runs beside the transformer instead of queueing behind it.
@@ -423,8 +433,16 @@ fn spawn_style(
     let (tx, rx) = mpsc::channel::<Vec<String>>();
     let (tx_out, rx_out) = mpsc::channel();
     std::thread::spawn(move || {
+        // One MusicCoCa for the whole session. `style_tokens` reopened the
+        // model per prompt, so a preset click took seconds to reach the engine
+        // (measured: only the first of 12 presets came back within 7 s).
+        let coca = MusicCoca::open(&model.join("musiccoca"));
         for prompts in rx {
-            if tx_out.send(style_tokens(&model, &prompts, &[])).is_err() {
+            let r = match coca.as_ref() {
+                Ok(c) => style_tokens_with(c, &prompts),
+                Err(e) => Err(anyhow::anyhow!("{e:#}")),
+            };
+            if tx_out.send(r).is_err() {
                 return;
             }
         }
@@ -467,8 +485,32 @@ fn live(
     let mut in_used = 0usize;
     let mut seed = 42u64;
     let mut skipping = false;
+    // Per-section timing of the frame loop. The loop only makes one frame per
+    // turn, so anything that pushes a turn past 40 ms costs throughput for
+    // good: `made` never catches `due` again and the page schedules every
+    // frame in the past. `MUSIC_M_TRACE=1` prints the breakdown every 25 frames.
+    let trace = std::env::var("MUSIC_M_TRACE").as_deref() == Ok("1");
+    // The frame loop itself: one transformer step per turn, 40 ms budget.
+    let mmcss = crate::rt::pro_audio_thread();
+    if trace {
+        eprintln!("trace: frame loop MMCSS Pro Audio = {mmcss}");
+    }
+    let mut t_read = 0.0f64;
+    let mut t_step = 0.0f64;
+    let mut t_send = 0.0f64;
+    let mut t_turn = 0.0f64;
+    let mut turns = 0usize;
+    let mut all_turns = 0usize;
+    let mut slow_turns = 0usize;
+    let mut worst_turn = 0.0f64;
+    let mut dec_ms = 0.0f64;
+    let mut dec_n = 0usize;
+    let mut worst_dec = 0.0f64;
+    let mut dec_sent_at: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
     eng.reset(seed);
     loop {
+        let turn_start = Instant::now();
+        all_turns += 1;
         // 1. Messages from the page.
         loop {
             match ws.read() {
@@ -526,6 +568,10 @@ fn live(
                             started = true;
                             eng.reset(seed);
                             dec.reset();
+                            crate::generate::DECODE_US.store(0, std::sync::atomic::Ordering::Relaxed);
+                            crate::generate::DECODE_N.store(0, std::sync::atomic::Ordering::Relaxed);
+                            crate::generate::DECODE_WORST_US
+                                .store(0, std::sync::atomic::Ordering::Relaxed);
                             // Drop the previous take's buffered samples before the drain,
                             // so the codes that come back are all from this session.
                             enc_tx.send(None).ok();
@@ -561,6 +607,7 @@ fn live(
             }
         }
         // 2. New style tokens and input codes.
+        t_read += turn_start.elapsed().as_secs_f64() * 1000.0;
         while let Ok(r) = style_rx.try_recv() {
             match r {
                 Ok(t) => {
@@ -590,13 +637,24 @@ fn live(
             let input = input.as_deref().map(|c| &c[..IN_RVQ]);
             let tokens = pollster::block_on(eng.step(input))?;
             gpu_ms += t.elapsed().as_secs_f64() * 1000.0;
+            t_step += t.elapsed().as_secs_f64() * 1000.0;
             dec.push(tokens);
+            dec_sent_at.push_back(Instant::now());
             made += 1;
         }
         // 4. Send decoded audio.
         let mut idle = true;
+        let t_s = Instant::now();
         while let Ok(pcm) = dec.rx.try_recv() {
             idle = false;
+            if let Some(t0) = dec_sent_at.pop_front() {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                dec_ms += ms;
+                dec_n += 1;
+                if ms > worst_dec {
+                    worst_dec = ms;
+                }
+            }
             if skipping || pcm.is_empty() {
                 skipping &= !pcm.is_empty();
                 continue;
@@ -605,13 +663,47 @@ fn live(
             ws.send(Message::binary(bytes))?;
             sent += 1;
             if sent.is_multiple_of(25) {
+                if trace {
+                    let dn = crate::generate::DECODE_N.load(std::sync::atomic::Ordering::Relaxed);
+                    let du = crate::generate::DECODE_US.load(std::sync::atomic::Ordering::Relaxed);
+                    let dw = crate::generate::DECODE_WORST_US.load(std::sync::atomic::Ordering::Relaxed);
+                    eprintln!(
+                        "trace frame {sent}: step {:.1} ms/frame | turn {:.1} ms avg (read {:.2}, send {:.2}) | \
+                         decoder step {:.1} ms avg, worst {:.1} (n={dn}) | push->recv {:.1} ms avg, worst {:.1} | \
+                         turns {} slow(>40ms) {} worst {:.1} | made {made} due {due} q {} in_recv {in_recv} in_used {in_used}",
+                        t_step / made.max(1) as f64,
+                        t_turn / turns.max(1) as f64,
+                        t_read / all_turns.max(1) as f64,
+                        t_send / all_turns.max(1) as f64,
+                        du as f64 / dn.max(1) as f64 / 1000.0,
+                        dw as f64 / 1000.0,
+                        dec_ms / dec_n.max(1) as f64,
+                        worst_dec,
+                        turns,
+                        slow_turns,
+                        worst_turn,
+                        input_q.len(),
+                    );
+                }
                 send_json(
                     ws,
                     json!({"type":"stats","frame":sent,"ms_per_frame":gpu_ms / made.max(1) as f64,
                           "behind":made < due.saturating_sub(lead),
-                          "in_recv":in_recv,"in_used":in_used}),
+                          "in_recv":in_recv,"in_used":in_used,
+                          "decode_ms":dec_ms / dec_n.max(1) as f64, "worst_decode_ms":worst_dec,
+                          "queue":input_q.len(), "slow_turns":slow_turns, "worst_turn_ms":worst_turn}),
                 )?;
             }
+        }
+        t_send += t_s.elapsed().as_secs_f64() * 1000.0;
+        let turn = turn_start.elapsed().as_secs_f64() * 1000.0;
+        t_turn += turn;
+        turns += 1;
+        if turn > 40.0 {
+            slow_turns += 1;
+        }
+        if turn > worst_turn {
+            worst_turn = turn;
         }
         if idle && (!playing || made >= due) {
             std::thread::sleep(Duration::from_millis(2));

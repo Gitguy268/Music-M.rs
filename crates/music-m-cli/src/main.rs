@@ -7,6 +7,7 @@ use generate::GenerateArgs;
 mod gemmbench;
 mod generate;
 mod jitter;
+mod rt;
 mod serve;
 use music_m_core::convert::{self, Recipe, ShardWriter};
 use music_m_core::store::Store;
