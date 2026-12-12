@@ -96,6 +96,11 @@
   #embedNote button{background:var(--acc);border:0;color:#fff;border-radius:6px;
     padding:5px 10px;font-size:11.5px;font-weight:600}
 
+  #volWrap{display:flex;align-items:center;gap:6px;padding:0 4px}
+  #volWrap .spk{font-size:12px;opacity:.7}
+  #volWrap input[type=range]{width:74px;accent-color:#ef5f21}
+  #volWrap .val{font-size:10.5px;color:#8b8a86;min-width:34px;text-align:right}
+
   #langPick{position:fixed;inset:0;background:rgba(8,8,9,.86);display:grid;place-items:center;z-index:60}
   #langPick.hide{display:none}
   #langPick .box{background:#131316;border:1px solid var(--line);border-radius:12px;
@@ -114,6 +119,11 @@
     <button class="iconbtn" id="btnSave" title="save wav" disabled>⤓</button>
     <span id="clock" class="mono" style="color:#b9b7b2;font-size:12px">0:00</span>
     <div class="grow"></div>
+    <div id="volWrap" title="accompaniment volume">
+      <span class="spk">🔊</span>
+      <input type="range" id="vol" min="0" max="200" step="5" value="100">
+      <span class="val mono" id="vVol">100%</span>
+    </div>
     <button class="iconbtn" id="btnLoop" title="loop input">↻</button>
     <button class="iconbtn" id="btnGear" title="settings">⚙</button>
     <span id="build" class="mono" style="font-size:10px;color:#4e4d4a"></span>
@@ -188,8 +198,6 @@
     <input type="range" id="cfgRole" min="-1" max="4" step="0.2" value="3.6"></label>
   <label data-i18n="g.levels"> <span class="val" id="vLev">12</span>
     <input type="range" id="cfgLev" min="0" max="12" step="1" value="12"></label>
-  <label data-i18n="g.vol"> <span class="val" id="vVol">50</span>
-    <input type="range" id="vol" min="0" max="100" value="50"></label>
   <label data-i18n="g.buf"> <span class="val" id="vBuf">180</span>
     <input type="range" id="buf" min="80" max="600" step="20" value="320" disabled></label>
   <label style="display:flex;gap:7px;align-items:center;color:var(--ink);margin-top:-6px">
@@ -312,7 +320,7 @@ const LOOKAHEAD=320;   // 模型 8 帧因果偏移
 const SR=48000, N=1920, LANE_SEC=12, LANE=Math.round(LANE_SEC*SR);
 const S = { ws:null, ready:false, playing:false, buf:null, timer:null, sent:0, total:1,
   ctx:null, t0:0, lead:320, leadShift:0, acT0:0, t0ac:0, underruns:0, autoBuf:false, off:0, late:0, worst:0, frames:0, rec:[], recOn:true,
-  mic:null, node:null, source:"file", lastIn:null, t0wall:0, pendingStart:false,
+  mic:null, node:null, master:null, source:"file", lastIn:null, t0wall:0, pendingStart:false,
   // 波形用固定长度环形缓冲：splice 每帧要搬上百万个元素，会把主线程塞满，
   // 音频调度跟着断掉——这就是断续的来源之一。
   inRing:new Float32Array(LANE*2), inPos:0, inFill:0,
@@ -368,6 +376,15 @@ function connect(){
 
 /* ---------------------------------------------------------------- audio */
 const ctx = () => (S.ctx ||= new (window.AudioContext||window.webkitAudioContext)({sampleRate:SR, latencyHint:"interactive"}));
+// 主音量用 GainNode：已排期的帧也会立刻跟着变，不必等下一帧。
+function master(ac){
+  if (!S.master) {
+    S.master = ac.createGain();
+    S.master.gain.value = (+$("vol").value) / 100;
+    S.master.connect(ac.destination);
+  }
+  return S.master;
+}
 function onAudio(f){
   const i=S.frames++;
   const ac = ctx();
@@ -402,15 +419,15 @@ function onAudio(f){
   }
   pushRing("outRing","outPos","outFill",f);
   const b=ac.createBuffer(2,N,SR);
-  const L=b.getChannelData(0), R=b.getChannelData(1), g=+$("vol").value/100;
+  const L=b.getChannelData(0), R=b.getChannelData(1);
   // 只在显式打开时才混原声，并且压到 -6dB：它必然是延迟过的，
   // 全音量叠回去就是回声。
   const mix = $("chkMix").checked && S.lastIn;
   for (let k=0;k<N;k++){
-    L[k]=f[2*k]*g + (mix?S.lastIn[2*k]*0.5:0);
-    R[k]=f[2*k+1]*g + (mix?S.lastIn[2*k+1]*0.5:0);
+    L[k]=f[2*k] + (mix?S.lastIn[2*k]*0.5:0);
+    R[k]=f[2*k+1] + (mix?S.lastIn[2*k+1]*0.5:0);
   }
-  const src=ac.createBufferSource(); src.buffer=b; src.connect(ac.destination);
+  const src=ac.createBufferSource(); src.buffer=b; src.connect(master(ac));
   src.start(at);
 }
 function pushRing(ringKey, posKey, fillKey, f){
@@ -672,7 +689,7 @@ $("pEdit").onclick = () => $("prompt").focus();
 $("pClear").onclick = () => { $("prompt").value=""; send(); };
 $("prompt").onchange = send;
 for (const [id,out] of [["cfgStyle","vStyle"],["cfgAudio","vAudio"],["cfgRole","vRole"],
-                        ["cfgLev","vLev"],["vol","vVol"],["buf","vBuf"],["off","vOff"]]) {
+                        ["cfgLev","vLev"],["buf","vBuf"],["off","vOff"]]) {
   $(id).oninput = e => { $(out).textContent = e.target.value; };
   $(id).onchange = () => { $(out).textContent = $(id).value; send(); };
 }
@@ -688,6 +705,17 @@ $("chkAutoBuf").onchange = e => {
   $("buf").disabled = S.autoBuf;
   localStorage.setItem("mrt3.autoBuf", S.autoBuf ? "1" : "0");
   if (!S.autoBuf) S.lead = +$("buf").value;
+};
+{
+  const v = +(localStorage.getItem("mrt3.vol") || 100);
+  $("vol").value = v; $("vVol").textContent = v + "%";
+  if (S.master) S.master.gain.value = v / 100;
+}
+$("vol").oninput = e => {
+  const v = +e.target.value;
+  $("vVol").textContent = v + "%";
+  localStorage.setItem("mrt3.vol", v);
+  if (S.master) S.master.gain.value = v / 100;
 };
 $("addr").value = localStorage.getItem("mrt3.addr") || `ws://${location.host}`;
 $("addr").onchange = e => { localStorage.setItem("mrt3.addr",e.target.value); connect(); };
@@ -746,7 +774,7 @@ document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   lang=b.dataset.pick; localStorage.setItem("mrt3.lang",lang);
   $("langPick").classList.add("hide"); applyLang();
 });
-const BUILD = "2026-12-12·34";
+const BUILD = "2026-12-12·35";
 $("build").textContent = BUILD;
 renderPresets(); renderRoles();
 if (lang) { applyLang(); }
