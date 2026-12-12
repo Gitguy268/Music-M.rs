@@ -192,7 +192,7 @@
   <label data-i18n="g.buf"> <span class="val" id="vBuf">150</span>
     <input type="range" id="buf" min="60" max="400" step="20" value="150"></label>
   <label data-i18n="g.off"> <span class="val" id="vOff">0</span>
-    <input type="range" id="off" min="-100" max="200" step="10" value="0"></label>
+    <input type="range" id="off" min="-400" max="400" step="10" value="0"></label>
   <label data-i18n="g.lang">
     <select id="lang"><option value="zh">中文</option><option value="en">English</option></select></label>
   <label data-i18n="g.addr">
@@ -223,7 +223,7 @@ const I18N = {
     "role.auto":"AUTO","role.drums":"鼓","role.bass":"贝斯","role.other":"其他",
     "st.frame":"每帧","st.rtf":"实时比","st.late":"迟到",
     "g.styleg":"风格强度","g.audiog":"跟随输入","g.roleg":"声部强度","g.levels":"风格层数",
-    "g.vol":"输出音量","g.buf":"播放缓冲","g.off":"延迟补偿 (ms)","g.lang":"语言",
+    "g.vol":"输出音量","g.buf":"播放缓冲","g.off":"对齐补偿 (ms)","g.offHint":"模型天生前瞻 320ms，这里补的是你声卡的往返。听着慢半拍就往负方向拖。","g.lang":"语言",
     "g.addr":"服务地址","g.mix":"混入原声",
     "net.offline":"offline","net.idle":"空闲（点开始会自动连接）","net.ready":"ready","net.err":"失败",
     "embed.note":"麦克风在预览窗里会被浏览器拒绝（iframe 没有权限）。点右边按钮在新标签页打开，就能正常授权。",
@@ -238,7 +238,7 @@ const I18N = {
     "role.auto":"AUTO","role.drums":"DRUMS","role.bass":"BASS","role.other":"OTHER",
     "st.frame":"per frame","st.rtf":"RTF","st.late":"late",
     "g.styleg":"Style guidance","g.audiog":"Follow input","g.roleg":"Part guidance","g.levels":"Style levels",
-    "g.vol":"Volume","g.buf":"Playback buffer","g.off":"Latency trim (ms)","g.lang":"Language",
+    "g.vol":"Volume","g.buf":"Playback buffer","g.off":"Alignment (ms)","g.offHint":"The model looks 320 ms ahead by design; this trims your own round trip.","g.lang":"Language",
     "g.addr":"Server address","g.mix":"Mix in input",
     "net.offline":"offline","net.idle":"idle (Start connects)","net.ready":"ready","net.err":"failed",
     "embed.note":"The preview pane runs this page in an iframe without microphone permission, so the browser refuses. Open it in its own tab and the prompt appears.",
@@ -255,15 +255,22 @@ const t = (k,v) => { let s=(I18N[lang]&&I18N[lang][k])||I18N.zh[k]||k;
 
 /* ---------------------------------------------------------------- presets */
 const PRESETS = [
-  { id:6,  zh:"共鸣吹奏",           en:"Resonant Blow",        p:"resonant breathy flute, airy" },
-  { id:7,  zh:"Randy Day Chillhop", en:"Randy Day Chillhop",   p:"chillhop beat, dusty drums, mellow keys" },
-  { id:8,  zh:"超常态",             en:"Hypernormal",          p:"hyperpop, bright supersaw, punchy 808" },
-  { id:9,  zh:"民谣原声吉他",       en:"Folky Acoustic Guitar",p:"folky acoustic guitar, soft brushes" },
-  { id:10, zh:"拨弦立贝",           en:"Plucked Upright",      p:"plucked upright bass, warm electric piano" },
-  { id:11, zh:"金贝鼓与敦敦鼓",     en:"Djembe 6 Dunun",       p:"djembe and dunun ensemble, hand percussion" },
-  { id:12, zh:"霓虹季风",           en:"Neon Monsoon",         p:"neon synthwave, gated drums, wide pads" }
+  // 01-05 是我按常见用法补的；06-12 沿用 HelloA2A 里的原名字。
+  { id:1,  zh:"慵懒嘻哈",   en:"Lo-fi Hip Hop", p:"lo-fi hip hop, dusty boom bap drums, warm rhodes" },
+  { id:2,  zh:"新灵魂乐",   en:"Neo Soul",      p:"neo soul, warm rhodes chords, laid back drums" },
+  { id:3,  zh:"摇滚",       en:"Rock",          p:"distorted power chords, driving rock drums, picked bass" },
+  { id:4,  zh:"电影感",     en:"Cinematic",     p:"cinematic strings, sparse piano, soft timpani" },
+  { id:5,  zh:"波萨诺瓦",   en:"Bossa Nova",    p:"bossa nova guitar, soft shaker, upright bass" },
+  { id:6,  zh:"共鸣吹奏",   en:"Resonant Blow", p:"resonant breathy flute, airy" },
+  { id:7,  zh:"Randy Day Chillhop", en:"Randy Day Chillhop", p:"chillhop beat, dusty drums, mellow keys" },
+  { id:8,  zh:"超常态",     en:"Hypernormal",   p:"hyperpop, bright supersaw, punchy 808" },
+  { id:9,  zh:"民谣原声吉他", en:"Folky Acoustic Guitar", p:"folky acoustic guitar, soft brushes" },
+  { id:10, zh:"拨弦立贝",   en:"Plucked Upright", p:"plucked upright bass, warm electric piano" },
+  { id:11, zh:"金贝鼓与敦敦鼓", en:"Djembe 6 Dunun", p:"djembe and dunun ensemble, hand percussion" },
+  { id:12, zh:"霓虹季风",   en:"Neon Monsoon",  p:"neon synthwave, gated drums, wide pads" }
 ];
-let active = +(localStorage.getItem("mrt3.preset") || 10);
+const stored = +(localStorage.getItem("mrt3.preset") || 0);
+let active = PRESETS.some(p => p.id === stored) ? stored : 10;
 const presetName = id => { const p=PRESETS.find(x=>x.id===id); return p ? (lang==="en"?p.en:p.zh) : "—"; };
 function renderPresets(){
   $("plist").innerHTML = PRESETS.map(p=>`<div class="prow${p.id===active?" on":""}" data-id="${p.id}">
@@ -663,7 +670,7 @@ document.querySelectorAll("#langPick [data-pick]").forEach(b=>b.onclick=()=>{
   lang=b.dataset.pick; localStorage.setItem("mrt3.lang",lang);
   $("langPick").classList.add("hide"); applyLang();
 });
-const BUILD = "2026-12-12·14";
+const BUILD = "2026-12-12·16";
 $("build").textContent = BUILD;
 renderPresets(); renderRoles();
 if (lang) { applyLang(); }
