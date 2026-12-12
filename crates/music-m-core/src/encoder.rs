@@ -271,15 +271,17 @@ impl<'a> Encoder<'a> {
     pub fn push(&mut self, samples: &[f32]) -> Vec<Vec<i32>> {
         self.buf.extend_from_slice(samples);
         self.pushed += samples.len() / 2;
-        let mut spec = Vec::new();
-        while self.buf.len() >= N_FFT * 2 {
-            spec.push(self.stft_frame(&self.buf[..N_FFT * 2]));
-            self.buf.drain(..HOP * 2);
-        }
-        self.embed_frames(&spec)
-            .iter()
-            .map(|e| self.quantize(e))
-            .collect()
+        crate::pools::with_encode(|| {
+            let mut spec = Vec::new();
+            while self.buf.len() >= N_FFT * 2 {
+                spec.push(self.stft_frame(&self.buf[..N_FFT * 2]));
+                self.buf.drain(..HOP * 2);
+            }
+            self.embed_frames(&spec)
+                .iter()
+                .map(|e| self.quantize(e))
+                .collect()
+        })
     }
 
     /// Zero-pads the end like the offline encoder and returns the last codes.

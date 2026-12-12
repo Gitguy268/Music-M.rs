@@ -8,6 +8,7 @@ pub mod encoder;
 pub mod llm;
 pub mod musiccoca;
 pub mod ops;
+pub mod pools;
 pub mod resample;
 pub mod sample;
 pub mod spm;
