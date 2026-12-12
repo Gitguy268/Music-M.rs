@@ -15,11 +15,14 @@ Give it a style prompt and your own sound; it answers with accompaniment every 4
 [![我们的代码 / Our code: MIT](https://img.shields.io/badge/our%20code-MIT-green)](LICENSE-MIT)
 [![上游 / Upstream: Apache-2.0](https://img.shields.io/badge/upstream-Apache--2.0-blue)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/rust-2024-black)](Cargo.toml)
-[![Release](https://img.shields.io/badge/release-v0.2.2-brightgreen)](https://github.com/superalp1985/Music-M.rs/releases)
+[![Release](https://img.shields.io/badge/release-v1.0.0-brightgreen)](https://github.com/superalp1985/Music-M.rs/releases)
 
 **仓库 / Repository：<https://github.com/superalp1985/Music-M.rs>**
 
-[⬇ 下载一键安装包 / Download the installer](https://github.com/superalp1985/Music-M.rs/releases/latest)
+[⬇ 下载一键安装包（4 个文件）/ Download the installer (4 files)](https://github.com/superalp1985/Music-M.rs/releases/latest)
+
+自带 Python 运行时与全部依赖，自带 q8 模型权重，不需要另外安装或下载任何东西。
+Python runtime, all dependencies and the q8 weights ship with the package; nothing else to install or download.
 
 </div>
 
@@ -88,23 +91,33 @@ Give it a style prompt and your own sound; it answers with accompaniment every 4
 
 ## 快速开始
 
-**一键安装包**：下载 [Releases](https://github.com/superalp1985/Music-M.rs/releases) 的 `Music-M-live-win64.zip`，解压后运行 `install.bat`，桌面会出现两个快捷方式：`Music-M Live`（一键启动服务 + 客户端）和 `Music-M GitHub`（打开本仓库主页）。
+**一键安装**（Windows 10/11，64 位，NVIDIA 显卡）
 
-```bat
-:: 手动启动
-start_server.bat      :: 启动服务（q8 权重）
-start_client.bat      :: 启动原生客户端，可拖一个 WAV 进去
-start_all.bat         :: 一条命令同时起服务与客户端
-```
+1. 在 [Releases](https://github.com/superalp1985/Music-M.rs/releases) 页面把 **4 个文件全部下载到同一个文件夹**：
+   - `Music-M-live-win64-app.zip`（服务、客户端、界面、安装器、启动器）
+   - `Music-M-weights-A.zip`、`Music-M-weights-B.zip`、`Music-M-weights-C.zip`（q8 模型权重分卷，共约 3.4 GB）
+2. 解压 `Music-M-live-win64-app.zip`。
+3. 双击 **`Music-M Setup.exe`**：解压权重、校验 15 个模型文件、在桌面建两个快捷方式。
+4. 双击 **`Music-M Live.exe`**（或桌面上的 `Music-M Live`）启动。
+
+装完就能用：**不需要装 Python，不需要装任何依赖，不需要另外下载模型**。包里没有任何 `.bat` 脚本，安装器和启动器都是独立 exe。
 
 ```bat
 :: 或者直接用命令行
 set MUSIC_M_DECODE_HALF=0
-music-m.exe serve --model <模型目录> --quant q8 --port 7383
-python tools/live_native.py --file your_track.wav
+music-m.exe serve --model models\Music-M.rs --quant q8 --port 7383
+client\live_native.exe --file your_track.wav
 ```
 
-原生客户端依赖 `PySide6`、`numpy`、`sounddevice`、`websocket-client`。
+**自检**：服务起来以后，用打包好的客户端跑一遍真实伴奏并输出统计：
+
+```bat
+client\live_native.exe --file your_track.wav --selftest 15 --selftest-out result.json
+```
+
+`result.json` 里是已播帧数、欠载、丢帧、每帧耗时、风格 token 层数。
+
+客户端已经用 PyInstaller 打成独立 exe（`client\live_native.exe`），PySide6、numpy、sounddevice、PortAudio、websocket-client 全部随包。源码在 `tools/live_native.py`，只有想改客户端时才需要 Python。
 
 可选环境变量：
 
@@ -122,7 +135,7 @@ python tools/live_native.py --file your_track.wav
 给一段清唱，生成完整伴奏：
 
 ```bat
-music-m.exe generate --model <模型目录> --quant q8 ^
+music-m.exe generate --model models\Music-M.rs --quant q8 ^
   --input-audio vocal.wav --role bass+drums+other ^
   --prompt "mandopop, asian pop, emotional piano ballad, lush strings, soft rock drums, clean electric guitar, warm bass" ^
   -o accompaniment.wav
@@ -158,23 +171,37 @@ music-m.exe generate --model <模型目录> --quant q8 ^
 
 ## 目录
 
+仓库：
+
 ```
 crates/music-m-core   模型与编解码：transformer、SpectroStream、MusicCoCa、线程池
 crates/music-m-gpu    GPU 侧：wgpu 计算内核、GEMM、STFT、引擎
 crates/music-m-cli    命令行：serve / generate / jitter / bench
 crates/music-m-web    浏览器端（WebAssembly）
-tools/live_native.py  原生实时客户端
+tools/live_native.py  原生实时客户端源码
 tools/live_native_test.py  客户端实时自测
 web/live/             浏览器界面
-package/              一键安装包脚本：install.bat、start_all.bat、mkshortcut.ps1
+package/              installer.py、launcher.py（安装器与启动器的源码）
 docs/                 配图与上游文档备份
+```
+
+装好的目录：
+
+```
+music-m.exe           实时伴奏服务
+Music-M Setup.exe     安装器：解压权重、校验、建桌面快捷方式
+Music-M Live.exe      启动器：一键起服务 + 客户端
+client\live_native.exe  打包好的原生客户端（自带 Python 运行时与全部依赖）
+ui\index.html         浏览器界面
+models\Music-M.rs\    q8 / spectrostream / musiccoca 权重
+icon.ico              图标（音符 + 汉字「粘」）
 ```
 
 ## 协议
 
 - 本仓库新增的代码（原生客户端、实时调度、GPU 原语、性能改动）以 **MIT** 授权，见 [LICENSE-MIT](LICENSE-MIT)。
 - 上游代码保持 **Apache-2.0**，见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
-- 模型权重为 CC-BY-4.0，托管在 Hugging Face。
+- 模型权重为 CC-BY-4.0（Google 的权重），随安装包一起分发，原始来源在 Hugging Face。
 
 ---
 
@@ -241,23 +268,33 @@ The native client (PySide6 + PortAudio), no browser involved.
 
 ## Quick start
 
-**One-click installer**: download `Music-M-live-win64.zip` from [Releases](https://github.com/superalp1985/Music-M.rs/releases), unzip it and run `install.bat`. Two shortcuts appear on your desktop: `Music-M Live` (starts server + client) and `Music-M GitHub` (opens this repository).
+**One-click install** (Windows 10/11, 64-bit, NVIDIA GPU)
 
-```bat
-:: start by hand
-start_server.bat      :: starts the server (q8 weights)
-start_client.bat      :: starts the native client; you can drop a WAV onto it
-start_all.bat         :: starts both the server and the client in one go
-```
+1. From the [Releases](https://github.com/superalp1985/Music-M.rs/releases) page, download **all 4 files into the same folder**:
+   - `Music-M-live-win64-app.zip` (server, client, interface, installer, launcher)
+   - `Music-M-weights-A.zip`, `Music-M-weights-B.zip`, `Music-M-weights-C.zip` (the q8 weights, about 3.4 GB in total)
+2. Unzip `Music-M-live-win64-app.zip`.
+3. Double-click **`Music-M Setup.exe`**: it unpacks the weights, verifies all 15 model files and creates two desktop shortcuts.
+4. Double-click **`Music-M Live.exe`** (or the `Music-M Live` shortcut on your desktop) to start.
+
+That is all. **No Python to install, no dependencies to install, no model to download separately.** The package ships no `.bat` files at all: both the installer and the launcher are standalone exes.
 
 ```bat
 :: or from the command line
 set MUSIC_M_DECODE_HALF=0
-music-m.exe serve --model <model folder> --quant q8 --port 7383
-python tools/live_native.py --file your_track.wav
+music-m.exe serve --model models\Music-M.rs --quant q8 --port 7383
+client\live_native.exe --file your_track.wav
 ```
 
-The native client needs `PySide6`, `numpy`, `sounddevice` and `websocket-client`.
+**Self-test**: with the server running, drive the packaged client through a real session and write the statistics to a file:
+
+```bat
+client\live_native.exe --file your_track.wav --selftest 15 --selftest-out result.json
+```
+
+`result.json` holds frames played, underruns, dropped frames, time per frame and the number of style tokens.
+
+The client is a standalone exe built with PyInstaller (`client\live_native.exe`); PySide6, numpy, sounddevice, PortAudio and websocket-client ship with it. The source is `tools/live_native.py`; you only need Python if you want to change the client.
 
 Optional environment variables:
 
@@ -275,7 +312,7 @@ The default is 16 kHz mono 16 bit, the lightest load for the sound card; for ful
 Give it an a cappella track and it generates the whole accompaniment:
 
 ```bat
-music-m.exe generate --model <model folder> --quant q8 ^
+music-m.exe generate --model models\Music-M.rs --quant q8 ^
   --input-audio vocal.wav --role bass+drums+other ^
   --prompt "mandopop, asian pop, emotional piano ballad, lush strings, soft rock drums, clean electric guitar, warm bass" ^
   -o accompaniment.wav
@@ -311,20 +348,34 @@ All 12 presets are in `PRESETS` in `tools/live_native.py`.
 
 ## Layout
 
+Repository:
+
 ```
 crates/music-m-core   Model and codec: transformer, SpectroStream, MusicCoCa, thread pools
 crates/music-m-gpu    GPU side: wgpu compute kernels, GEMM, STFT, engine
 crates/music-m-cli    Command line: serve / generate / jitter / bench
 crates/music-m-web    Browser build (WebAssembly)
-tools/live_native.py  Native real-time client
+tools/live_native.py  Native real-time client source
 tools/live_native_test.py  Real-time self-test for the client
 web/live/             Browser interface
-package/              One-click installer scripts: install.bat, start_all.bat, mkshortcut.ps1
+package/              installer.py and launcher.py (sources of the installer and the launcher)
 docs/                 Artwork and upstream document backups
+```
+
+Installed folder:
+
+```
+music-m.exe           Live accompaniment server
+Music-M Setup.exe     Installer: unpack weights, verify, create desktop shortcuts
+Music-M Live.exe      Launcher: starts server + client
+client\live_native.exe  Packaged native client (Python runtime and all dependencies included)
+ui\index.html         Browser interface
+models\Music-M.rs\    q8 / spectrostream / musiccoca weights
+icon.ico              Icon (a music note and the character 粘)
 ```
 
 ## Licences
 
 - The code added in this repository (native client, real-time scheduling, GPU primitives, performance work) is **MIT**, see [LICENSE-MIT](LICENSE-MIT).
 - Upstream code stays **Apache-2.0**, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
-- Model weights are CC-BY-4.0 and hosted on Hugging Face.
+- Model weights are CC-BY-4.0 (Google's weights). They ship with the installer; the original source is on Hugging Face.

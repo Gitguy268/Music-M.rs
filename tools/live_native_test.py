@@ -2,9 +2,7 @@
 # -*- coding: utf-8 -*-
 """原生客户端自测：真的把窗口开出来（可见），自动播 15 秒并打印指标。
 
-用旺财自带的 Python 跑：
-  "C:/Users/王秉钦/AppData/Local/Programs/WangcaiTranslator/python/python.exe" \
-      tools/live_native_test.py --file D:/mrt3/build/acapella48.wav --secs 15
+  python tools/live_native_test.py --file your_track.wav --secs 15
 """
 import argparse
 import os

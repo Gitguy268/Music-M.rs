@@ -14,8 +14,9 @@
     websocket-client 都在里面）。
 
 运行：
-  "C:/Users/王秉钦/AppData/Local/Programs/WangcaiTranslator/python/python.exe" \
-      tools/live_native.py --file D:/mrt3/build/acapella48.wav
+  python tools/live_native.py --file your_track.wav
+  python tools/live_native.py --file your_track.wav --autostart
+  python tools/live_native.py --file your_track.wav --selftest 15 --selftest-out result.json
 """
 import argparse
 import collections
@@ -679,7 +680,41 @@ if __name__ == "__main__":
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=7383)
     ap.add_argument("--file", help="启动时直接载入的 WAV")
+    ap.add_argument("--autostart", action="store_true",
+                    help="载入文件后立即开始伴奏，不用点 START")
+    ap.add_argument("--selftest", type=float, metavar="SECS",
+                    help="自检：自动开始伴奏，SECS 秒后把统计写成 JSON 并退出")
+    ap.add_argument("--selftest-out", default="selftest.json",
+                    help="自检结果写到哪里（默认 selftest.json）")
     a = ap.parse_args()
     app = QApplication(sys.argv)
-    Win(a).show()
+    w = Win(a)
+    w.show()
+    if a.autostart or a.selftest:
+        QTimer.singleShot(500, w._toggle)
+    if a.selftest:
+        def finish():
+            p, s = w.player, w.stats
+            res = {
+                "playing": w.playing,
+                "status": w.status,
+                "played": p.played,
+                "underruns": p.underruns,
+                "dropped": p.dropped,
+                "ms_per_frame": s.get("ms_per_frame", 0.0),
+                "decode_ms": s.get("decode_ms", 0.0),
+                "style_tokens": len(w.style_tokens or []),
+                "queue": p.depth(),
+                "out_sr": OUT_SR,
+                "out_ch": OUT_CH,
+            }
+            try:
+                with open(a.selftest_out, "w", encoding="utf-8") as f:
+                    json.dump(res, f, ensure_ascii=False, indent=2)
+            except Exception as e:
+                res["write_error"] = str(e)
+            w._stop()
+            app.exit(0 if (res["playing"] and res["played"] > 0) else 1)
+
+        QTimer.singleShot(int(a.selftest * 1000) + 500, finish)
     sys.exit(app.exec())
