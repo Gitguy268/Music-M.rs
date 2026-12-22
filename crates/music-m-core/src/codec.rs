@@ -61,7 +61,8 @@ pub mod gemm_stats {
     static LOG: AtomicBool = AtomicBool::new(false);
     /// `(m, k, n, rsa, rsc)` — the strides matter: a causal conv's A rows
     /// overlap, so its leading dimension is smaller than k.
-    static SHAPES: Mutex<Vec<(usize, usize, usize, usize, usize)>> = Mutex::new(Vec::new());
+    pub type Shape = (usize, usize, usize, usize, usize);
+    static SHAPES: Mutex<Vec<Shape>> = Mutex::new(Vec::new());
 
     /// Testing aid: record the exact GEMM shapes of one decode/encode frame,
     /// so a GPU offload benchmark measures the real workload. Off by default.
@@ -69,7 +70,7 @@ pub mod gemm_stats {
         LOG.store(on, Ordering::Relaxed);
     }
 
-    pub fn take_shapes() -> Vec<(usize, usize, usize, usize, usize)> {
+    pub fn take_shapes() -> Vec<Shape> {
         std::mem::take(&mut *SHAPES.lock().unwrap())
     }
 
@@ -378,12 +379,7 @@ impl<'a> ConvTranspose<'a> {
     /// applied, so one GEMM produces every tap's contribution at once. Costs one
     /// pass over the weights; the decoder holds twelve of these, once per load.
     fn rebuild_wb(&mut self) {
-        let (kt, kf, cin, cout) = (
-            self.conv.kt,
-            self.conv.kf,
-            self.conv.cin,
-            self.conv.cout,
-        );
+        let (kt, kf, cin, cout) = (self.conv.kt, self.conv.kf, self.conv.cin, self.conv.cout);
         let m = kf * cout;
         let flip = self.flip;
         let mut wb = vec![0.0f32; kt * cin * m];
@@ -428,10 +424,7 @@ impl<'a> ConvTranspose<'a> {
             // Split borrows so the GEMM can write the column buffer while the
             // history and the repacked weights are read.
             let Self {
-                history,
-                wb,
-                col,
-                ..
+                history, wb, col, ..
             } = self;
             for phase in 0..st {
                 // Output time index relative to the newest input: tau = t*st + phase.
@@ -509,7 +502,16 @@ fn par() -> gemm::Parallelism {
 ///
 /// The transposed convolution reuses one column buffer across time taps, so the
 /// stale previous result must not be added in.
-fn gemm_out(m: usize, k: usize, n: usize, a: &[f32], rsa: usize, b: &[f32], c: &mut [f32], rsc: usize) {
+fn gemm_out(
+    m: usize,
+    k: usize,
+    n: usize,
+    a: &[f32],
+    rsa: usize,
+    b: &[f32],
+    c: &mut [f32],
+    rsc: usize,
+) {
     if m == 0 || n == 0 {
         return;
     }

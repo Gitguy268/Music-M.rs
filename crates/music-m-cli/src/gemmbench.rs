@@ -5,9 +5,9 @@
 //!
 //!   * `cpu`       — the `gemm` crate kernel the codec uses today;
 //!   * `offload`   — one upload + one dispatch + one readback per GEMM, i.e.
-//!                   the naive "put the heavy math on the GPU" reading;
+//!     the naive "put the heavy math on the GPU" reading;
 //!   * `resident`  — many dispatches in one command buffer with one readback,
-//!                   i.e. a whole frame graph whose activations stay on GPU.
+//!     i.e. a whole frame graph whose activations stay on GPU.
 //!
 //! The last number is the one that matters: the community's wgpu GEMM backends
 //! (e.g. oxillama-gpu) found that repeated small dispatches never beat the CPU
@@ -16,13 +16,13 @@
 use anyhow::{Context, Result};
 use music_m_core::codec::{Decoder, gemm_cpu_ref, gemm_stats};
 use music_m_core::config::IN_RVQ;
-use music_m_core::encoder::{STFT_HOP, STFT_N};
-use music_m_gpu::GpuStft;
 use music_m_core::encoder::Encoder;
+use music_m_core::encoder::{STFT_HOP, STFT_N};
 use music_m_core::store::Store;
-use music_m_gpu::gpu::Gpu;
-use music_m_gpu::gemm::{Call, Gemm, Mode};
 use music_m_gpu::Engine;
+use music_m_gpu::GpuStft;
+use music_m_gpu::gemm::{Call, Gemm, Mode};
+use music_m_gpu::gpu::Gpu;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -72,13 +72,7 @@ struct Row {
     max_rel_err: f32,
 }
 
-fn measure(
-    gemm: &Gemm,
-    shape: Shape,
-    count: usize,
-    iters: usize,
-    reps: usize,
-) -> Result<Row> {
+fn measure(gemm: &Gemm, shape: Shape, count: usize, iters: usize, reps: usize) -> Result<Row> {
     let (m, k, n, rsa, rsc) = shape;
     let a = fill((m - 1) * rsa + k, (m * 31 + k * 17 + n) as u32);
     let b = fill(k * n, (n * 13 + 7) as u32);
@@ -122,19 +116,33 @@ fn measure(
         iters,
     );
 
-    let offload_tiled = time_ms(|| { gemm.run(&call, Mode::Tiled).unwrap(); }, iters);
-    let offload_direct = time_ms(|| { gemm.run(&call, Mode::Direct).unwrap(); }, iters);
+    let offload_tiled = time_ms(
+        || {
+            gemm.run(&call, Mode::Tiled).unwrap();
+        },
+        iters,
+    );
+    let offload_direct = time_ms(
+        || {
+            gemm.run(&call, Mode::Direct).unwrap();
+        },
+        iters,
+    );
 
     // Resident activations: accumulate=false so repeated dispatches overwrite
     // instead of growing the values; timing is what we are after here.
     call.accumulate = false;
     call.c0 = None;
     let resident_tiled = time_ms(
-        || { gemm.run_reps(&call, Mode::Tiled, reps).unwrap(); },
+        || {
+            gemm.run_reps(&call, Mode::Tiled, reps).unwrap();
+        },
         iters,
     ) / reps as f64;
     let resident_direct = time_ms(
-        || { gemm.run_reps(&call, Mode::Direct, reps).unwrap(); },
+        || {
+            gemm.run_reps(&call, Mode::Direct, reps).unwrap();
+        },
         iters,
     ) / reps as f64;
 
@@ -258,10 +266,7 @@ pub fn run(
             }
             if !starts.is_empty() {
                 let spec = {
-                    let w: Vec<&[f32]> = starts
-                        .iter()
-                        .map(|&o| &buf[o..o + STFT_N * 2])
-                        .collect();
+                    let w: Vec<&[f32]> = starts.iter().map(|&o| &buf[o..o + STFT_N * 2]).collect();
                     gs.frames(&w).unwrap()
                 };
                 buf.drain(..off);
@@ -304,21 +309,39 @@ pub fn run(
 
     println!(
         "{:>5} {:>5} {:>5} {:>5} {:>5} {:>4} | {:>8} {:>9} {:>9} {:>9} {:>9} | {:>9}",
-        "m", "k", "n", "rsa", "rsc", "x", "cpu ms", "off tiled", "off dir", "res tiled", "res dir", "max abs"
+        "m",
+        "k",
+        "n",
+        "rsa",
+        "rsc",
+        "x",
+        "cpu ms",
+        "off tiled",
+        "off dir",
+        "res tiled",
+        "res dir",
+        "max abs"
     );
     for r in &rows {
         let (m, k, n, rsa, rsc) = r.shape;
         println!(
             "{:>5} {:>5} {:>5} {:>5} {:>5} {:>4} | {:>8.3} {:>9.3} {:>9.3} {:>9.3} {:>9.3} | {:>9.2e}",
-            m, k, n, rsa, rsc, r.count,
-            r.cpu_ms, r.offload_tiled, r.offload_direct,
-            r.resident_tiled, r.resident_direct, r.max_abs_err
+            m,
+            k,
+            n,
+            rsa,
+            rsc,
+            r.count,
+            r.cpu_ms,
+            r.offload_tiled,
+            r.offload_direct,
+            r.resident_tiled,
+            r.resident_direct,
+            r.max_abs_err
         );
     }
 
-    let sum = |f: &dyn Fn(&Row) -> f64| -> f64 {
-        rows.iter().map(|r| r.count as f64 * f(r)).sum()
-    };
+    let sum = |f: &dyn Fn(&Row) -> f64| -> f64 { rows.iter().map(|r| r.count as f64 * f(r)).sum() };
     let cpu_total = sum(&|r| r.cpu_ms);
     let off_t = sum(&|r| r.offload_tiled);
     let off_d = sum(&|r| r.offload_direct);
@@ -334,7 +357,9 @@ pub fn run(
     let enc_cpu: f64 = cpu_total - dec_cpu;
 
     println!("\nper-frame totals (ms, weighted by calls per frame)");
-    println!("  CPU gemm crate          : {cpu_total:.3}  (decode {dec_cpu:.3} / encode {enc_cpu:.3})");
+    println!(
+        "  CPU gemm crate          : {cpu_total:.3}  (decode {dec_cpu:.3} / encode {enc_cpu:.3})"
+    );
     println!("  GPU, per-GEMM offload   : tiled {off_t:.3} / direct {off_d:.3}");
     println!("  GPU, whole-frame graph  : tiled {res_t:.3} / direct {res_d:.3}");
     println!(
@@ -414,7 +439,10 @@ pub fn run(
             },
             n,
         );
-        println!("\nframe on the GPU: {} dispatches, one command buffer, one readback", gemm2.len(&wl));
+        println!(
+            "\nframe on the GPU: {} dispatches, one command buffer, one readback",
+            gemm2.len(&wl)
+        );
         println!("  transformer alone        : {t_eng:.2} ms");
         println!("  codec frame alone        : {t_wl:.2} ms");
         println!("  codec, isolated passes   : {t_pass:.2} ms");
@@ -424,7 +452,9 @@ pub fn run(
         if t_par_pass <= 40.0 {
             println!("  => a resident codec frame fits the 40 ms budget beside the transformer.");
         } else {
-            println!("  => a resident codec frame does NOT fit the 40 ms budget beside the transformer.");
+            println!(
+                "  => a resident codec frame does NOT fit the 40 ms budget beside the transformer."
+            );
         }
         allocation = Some(json!({
             "dispatches_per_frame": gemm2.len(&wl),

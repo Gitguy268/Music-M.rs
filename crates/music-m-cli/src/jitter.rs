@@ -52,7 +52,11 @@ impl Stats {
         let mut s = v.to_vec();
         s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let n = s.len();
-        let mean = if n == 0 { 0.0 } else { s.iter().sum::<f64>() / n as f64 };
+        let mean = if n == 0 {
+            0.0
+        } else {
+            s.iter().sum::<f64>() / n as f64
+        };
         let sd = if n < 2 {
             0.0
         } else {
@@ -91,8 +95,14 @@ impl Stats {
     fn row(&self, label: &str) {
         println!(
             "{label:<24}{:>7.1}{:>8.1}{:>8.1}{:>8.1}{:>8.1}{:>8.1}{:>7.1}{:>7}",
-            self.p50, self.p95, self.p99, self.max, self.mean, self.sd,
-            self.mean / BUDGET_MS, self.over
+            self.p50,
+            self.p95,
+            self.p99,
+            self.max,
+            self.mean,
+            self.sd,
+            self.mean / BUDGET_MS,
+            self.over
         );
     }
 }
@@ -241,9 +251,7 @@ pub fn run(
     }
     // Per-frame critical path: whichever stage is slower holds the frame.
     let n = frames.min(dec_live.len()).min(enc_live.len());
-    let mut critical: Vec<f64> = (0..n)
-        .map(|i| dec_live[i].max(enc_live[i]))
-        .collect();
+    let mut critical: Vec<f64> = (0..n).map(|i| dec_live[i].max(enc_live[i])).collect();
     let wall = t_all.elapsed().as_secs_f64() * 1000.0 / frames as f64;
     dec_worker.join().ok();
     enc_worker.join().ok();
