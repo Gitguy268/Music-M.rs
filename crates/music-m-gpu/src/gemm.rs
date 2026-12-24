@@ -237,12 +237,7 @@ impl Gemm {
     /// back once. `reps = 1` is the full per-call offload cost; large `reps`
     /// amortises the PCIe round trip and approximates a whole frame graph
     /// whose intermediate buffers stay on the GPU.
-    pub async fn run_reps_async(
-        &self,
-        c: &Call<'_>,
-        mode: Mode,
-        reps: usize,
-    ) -> Result<Vec<f32>> {
+    pub async fn run_reps_async(&self, c: &Call<'_>, mode: Mode, reps: usize) -> Result<Vec<f32>> {
         let b = self.buffers(c);
         let bind = self.bind(mode, c, &b);
         let (gx, gy, gz) = self.groups(mode, c);
@@ -420,9 +415,7 @@ impl Gemm {
         let c1b = g.zeros("chain.c1", m * n);
         let c2b = g.zeros("chain.c2", m * n);
         let bias = g.zeros("chain.bias", 1);
-        let u = g.uniform(&[
-            m as u32, k as u32, n as u32, k as u32, n as u32, 0, 0, 0,
-        ]);
+        let u = g.uniform(&[m as u32, k as u32, n as u32, k as u32, n as u32, 0, 0, 0]);
         let layout = self.rw.get_bind_group_layout(0);
         let make = |x: &wgpu::Buffer, y: &wgpu::Buffer, z: &wgpu::Buffer| {
             g.device.create_bind_group(&wgpu::BindGroupDescriptor {

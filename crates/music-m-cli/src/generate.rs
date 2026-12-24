@@ -148,7 +148,8 @@ impl DecodeThread {
                         let t = Instant::now();
                         let pcm = match dec_r.as_mut() {
                             Some(right) => {
-                                let (mut l, r) = rayon::join(|| dec.step(&codes), || right.step(&codes));
+                                let (mut l, r) =
+                                    rayon::join(|| dec.step(&codes), || right.step(&codes));
                                 // Each half leaves the other channel silent, so
                                 // the stereo frame is the left of one and the
                                 // right of the other.

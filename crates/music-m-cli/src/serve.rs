@@ -206,7 +206,10 @@ fn serve_ui(s: &mut TcpStream, path: &str) -> Result<bool> {
         },
     };
     // Refuse anything that could escape the UI directory.
-    if rel.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
+    if rel
+        .split('/')
+        .any(|c| c.is_empty() || c == "." || c == "..")
+    {
         return Ok(false);
     }
     let file = dir.join(rel);
@@ -395,10 +398,8 @@ fn spawn_encoder(codec: PathBuf) -> (mpsc::Sender<Option<Vec<f32>>>, mpsc::Recei
                         Vec::new()
                     } else {
                         let spec = {
-                            let windows: Vec<&[f32]> = starts
-                                .iter()
-                                .map(|&o| &buf[o..o + STFT_N * 2])
-                                .collect();
+                            let windows: Vec<&[f32]> =
+                                starts.iter().map(|&o| &buf[o..o + STFT_N * 2]).collect();
                             gs.frames(&windows)
                         };
                         let spec = match spec {
@@ -568,8 +569,10 @@ fn live(
                             started = true;
                             eng.reset(seed);
                             dec.reset();
-                            crate::generate::DECODE_US.store(0, std::sync::atomic::Ordering::Relaxed);
-                            crate::generate::DECODE_N.store(0, std::sync::atomic::Ordering::Relaxed);
+                            crate::generate::DECODE_US
+                                .store(0, std::sync::atomic::Ordering::Relaxed);
+                            crate::generate::DECODE_N
+                                .store(0, std::sync::atomic::Ordering::Relaxed);
                             crate::generate::DECODE_WORST_US
                                 .store(0, std::sync::atomic::Ordering::Relaxed);
                             // Drop the previous take's buffered samples before the drain,
@@ -666,7 +669,8 @@ fn live(
                 if trace {
                     let dn = crate::generate::DECODE_N.load(std::sync::atomic::Ordering::Relaxed);
                     let du = crate::generate::DECODE_US.load(std::sync::atomic::Ordering::Relaxed);
-                    let dw = crate::generate::DECODE_WORST_US.load(std::sync::atomic::Ordering::Relaxed);
+                    let dw =
+                        crate::generate::DECODE_WORST_US.load(std::sync::atomic::Ordering::Relaxed);
                     eprintln!(
                         "trace frame {sent}: step {:.1} ms/frame | turn {:.1} ms avg (read {:.2}, send {:.2}) | \
                          decoder step {:.1} ms avg, worst {:.1} (n={dn}) | push->recv {:.1} ms avg, worst {:.1} | \
